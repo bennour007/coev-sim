@@ -8,10 +8,11 @@ pacman::p_load(
 )
 
 # Reserve one core so the system stays responsive during long renders
-n_workers <- 10L
+n_workers <- 6L
 plan(multisession, workers = n_workers)
 
-# Global reproducibility seed
+# Global reproducibility seed (L'Ecuyer-CMRG for parallel-safe RNG streams)
+RNGkind("L'Ecuyer-CMRG")
 set.seed(2026)
 
 # ------------------------------------------------------------------------------
@@ -333,12 +334,16 @@ exp1_raw <- bind_rows(lapply(seq_len(nrow(regimes)), function(r) {
   b_val <- regimes$beta_mode[r]
   lbl   <- regimes$label[r]
   
-  reps <- lapply(seq_len(N_REPS), function(rep_i) {
-    df <- run_simulation(T_periods = 30, beta_schedule = rep(b_val, 30), allow_entry = FALSE)
-    df$rep    <- rep_i
-    df$regime <- lbl
-    df
-  })
+  reps <- future_map(
+    seq_len(N_REPS),
+    function(rep_i) {
+      df <- run_simulation(T_periods = 30, beta_schedule = rep(b_val, 30), allow_entry = FALSE)
+      df$rep    <- rep_i
+      df$regime <- lbl
+      df
+    },
+    .options = furrr_options(seed = TRUE)
+  )
   bind_rows(reps)
 }))
 
@@ -448,12 +453,16 @@ schedules <- list(
 
 exp2_raw <- bind_rows(lapply(names(schedules), function(s_name) {
   sched <- schedules[[s_name]]
-  reps <- lapply(seq_len(N_REPS), function(rep_i) {
-    df <- run_simulation(T_periods = 120, beta_schedule = sched, allow_entry = TRUE, n_entrants = 3L)
-    df$rep      <- rep_i
-    df$schedule <- s_name
-    df
-  })
+  reps <- future_map(
+    seq_len(N_REPS),
+    function(rep_i) {
+      df <- run_simulation(T_periods = 120, beta_schedule = sched, allow_entry = TRUE, n_entrants = 3L)
+      df$rep      <- rep_i
+      df$schedule <- s_name
+      df
+    },
+    .options = furrr_options(seed = TRUE)
+  )
   bind_rows(reps)
 }))
 
