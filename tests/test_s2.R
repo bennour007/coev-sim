@@ -34,6 +34,37 @@ throws_error <- function(expr) {
   }, error = function(e) TRUE)
 }
 
+# Run fn over independent items in parallel. Assertion counts are added up and
+# any failure (or a worker that died) stops the suite.
+N_CORES <- max(1L, min(as.integer(Sys.getenv("TEST_CORES", unset = "4")),
+                       parallel::detectCores(logical = TRUE) - 1L))
+run_checks <- function(items, fn) {
+  n_before <- .test_env$pass_count
+  worker <- function(item) {
+    .test_env$pass_count <- 0L
+    value <- tryCatch(fn(item), error = function(e) e)
+    list(value = value, n_pass = .test_env$pass_count)
+  }
+  res <- if (.Platform$OS.type == "unix" && N_CORES > 1L) {
+    parallel::mclapply(items, worker, mc.cores = N_CORES, mc.preschedule = FALSE)
+  } else {
+    lapply(items, worker)
+  }
+  for (r in res) {
+    if (!is.list(r) || is.null(r$n_pass)) stop("A parallel worker died.", call. = FALSE)
+    if (inherits(r$value, "error")) stop(conditionMessage(r$value), call. = FALSE)
+  }
+  if (length(res) != length(items)) stop("Missing parallel results.", call. = FALSE)
+  .test_env$pass_count <- n_before + sum(vapply(res, `[[`, integer(1L), "n_pass"))
+  lapply(res, `[[`, "value")
+}
+
+# One item per (configuration, seed) pair
+cross_items <- function(cfgs, seeds) {
+  unlist(lapply(cfgs, function(cfg) lapply(seeds, function(s) list(cfg = cfg, s = s))),
+         recursive = FALSE)
+}
+
 EXP1_REGIMES   <- c("1/F", "0.5", "0.7", "1.0", "mixed")
 EXP2_SCHEDULES <- list(c(30L, 60L, 90L), c(15L, 60L, 105L), c(45L, 60L, 75L))
 
@@ -89,37 +120,31 @@ cat("[2/5] Nesting: D = 0 with S2 hooks loaded vs S0...\n")
 
 nest_seeds_e1 <- 3001:3020
 nest_seeds_e2 <- 4001:4005
-n_nest_e1 <- 0L
-n_nest_e2 <- 0L
 
-for (reg in EXP1_REGIMES) {
-  cfg <- make_sim_config(T_periods = 30L, regime = reg, debt_limit = 0L)
-  for (s in nest_seeds_e1) {
-    assert_identical(run_world(s, cfg),
-                     run_world(s, cfg, hooks = make_s2_hooks(new_debt_tracker())),
-                     sprintf("Exp 1 nesting (%s, seed %d)", reg, s))
-    n_nest_e1 <- n_nest_e1 + 1L
-  }
-}
-for (tr in EXP2_SCHEDULES) {
-  cfg <- make_sim_config(T_periods = 120L, transitions = tr, allow_entry = TRUE, debt_limit = 0L)
-  for (s in nest_seeds_e2) {
-    assert_identical(run_world(s, cfg), run_world(s, cfg, hooks = s2_hooks),
-                     sprintf("Exp 2 nesting (%s, seed %d)", paste(tr, collapse = "-"), s))
-    n_nest_e2 <- n_nest_e2 + 1L
-  }
-}
+cfgs_e1 <- lapply(EXP1_REGIMES, function(reg) {
+  make_sim_config(T_periods = 30L, regime = reg, debt_limit = 0L)
+})
+cfgs_e2 <- lapply(EXP2_SCHEDULES, function(tr) {
+  make_sim_config(T_periods = 120L, transitions = tr, allow_entry = TRUE, debt_limit = 0L)
+})
+n_nest_e1 <- length(run_checks(cross_items(cfgs_e1, nest_seeds_e1), function(it) {
+  assert_identical(run_world(it$s, it$cfg),
+                   run_world(it$s, it$cfg, hooks = make_s2_hooks(new_debt_tracker())),
+                   sprintf("Exp 1 nesting (%s, seed %d)", it$cfg$regime_label, it$s))
+}))
+n_nest_e2 <- length(run_checks(cross_items(cfgs_e2, nest_seeds_e2), function(it) {
+  assert_identical(run_world(it$s, it$cfg), run_world(it$s, it$cfg, hooks = s2_hooks),
+                   sprintf("Exp 2 nesting (%s, seed %d)", it$cfg$regime_label, it$s))
+}))
 
 # Guard against a vacuous nesting test, and check the tracker is a pure observer
 cfg_on  <- make_sim_config(T_periods = 30L, regime = "0.5", debt_limit = 3L)
-n_moved <- 0L
-for (s in nest_seeds_e1) {
+n_moved <- sum(unlist(run_checks(nest_seeds_e1, function(s) {
   r_on <- run_world(s, cfg_on, hooks = s2_hooks)
   assert_identical(r_on, run_world(s, cfg_on, hooks = make_s2_hooks(new_debt_tracker())),
                    "Tracker does not change the run")
-  n_moved <- n_moved + as.integer(!identical(r_on$period_metrics,
-                                             run_world(s, cfg_on)$period_metrics))
-}
+  !identical(r_on$period_metrics, run_world(s, cfg_on)$period_metrics)
+})))
 assert_true(n_moved > 0L, "S2 at D = 3 changes at least one world")
 cat(sprintf("  [PASS] identical() runs: Exp 1 %d/%d, Exp 2 %d/%d.\n",
             n_nest_e1, length(EXP1_REGIMES) * length(nest_seeds_e1),
@@ -164,22 +189,17 @@ inv_seeds  <- 5001:5010
 diag_table <- list()
 tot_rows   <- 0L
 for (D in c(1L, 3L, 5L)) {
-  res_e1 <- list()
-  for (reg in EXP1_REGIMES) {
-    cfg <- make_sim_config(T_periods = 30L, regime = reg, debt_limit = D)
-    for (s in inv_seeds) {
-      res_e1[[length(res_e1) + 1L]] <- check_world(s, cfg, sprintf("D = %d, %s, seed %d", D, reg, s))
-    }
+  cfgs_d1 <- lapply(EXP1_REGIMES, function(reg) {
+    make_sim_config(T_periods = 30L, regime = reg, debt_limit = D)
+  })
+  cfgs_d2 <- lapply(EXP2_SCHEDULES, function(tr) {
+    make_sim_config(T_periods = 120L, transitions = tr, allow_entry = TRUE, debt_limit = D)
+  })
+  check_item <- function(it) {
+    check_world(it$s, it$cfg, sprintf("D = %d, %s, seed %d", D, it$cfg$regime_label, it$s))
   }
-  res_e2 <- list()
-  for (tr in EXP2_SCHEDULES) {
-    cfg <- make_sim_config(T_periods = 120L, transitions = tr, allow_entry = TRUE, debt_limit = D)
-    for (s in inv_seeds[1:2]) {
-      res_e2[[length(res_e2) + 1L]] <- check_world(
-        s, cfg, sprintf("D = %d, Exp 2 %s, seed %d", D, paste(tr, collapse = "-"), s)
-      )
-    }
-  }
+  res_e1 <- run_checks(cross_items(cfgs_d1, inv_seeds), check_item)
+  res_e2 <- run_checks(cross_items(cfgs_d2, inv_seeds[1:2]), check_item)
   for (ex in c("Exp 1", "Exp 2")) {
     res  <- if (ex == "Exp 1") res_e1 else res_e2
     dg   <- do.call(rbind, lapply(res, `[[`, "diag"))

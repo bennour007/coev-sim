@@ -32,6 +32,37 @@ make_mu_config <- function(mu, ...) {
   make_sim_config(delta = mu * log(9.0), mu = mu, ...)
 }
 
+# Run fn over independent items in parallel. Assertion counts are added up and
+# any failure (or a worker that died) stops the suite.
+N_CORES <- max(1L, min(as.integer(Sys.getenv("TEST_CORES", unset = "4")),
+                       parallel::detectCores(logical = TRUE) - 1L))
+run_checks <- function(items, fn) {
+  n_before <- .test_env$pass_count
+  worker <- function(item) {
+    .test_env$pass_count <- 0L
+    value <- tryCatch(fn(item), error = function(e) e)
+    list(value = value, n_pass = .test_env$pass_count)
+  }
+  res <- if (.Platform$OS.type == "unix" && N_CORES > 1L) {
+    parallel::mclapply(items, worker, mc.cores = N_CORES, mc.preschedule = FALSE)
+  } else {
+    lapply(items, worker)
+  }
+  for (r in res) {
+    if (!is.list(r) || is.null(r$n_pass)) stop("A parallel worker died.", call. = FALSE)
+    if (inherits(r$value, "error")) stop(conditionMessage(r$value), call. = FALSE)
+  }
+  if (length(res) != length(items)) stop("Missing parallel results.", call. = FALSE)
+  .test_env$pass_count <- n_before + sum(vapply(res, `[[`, integer(1L), "n_pass"))
+  lapply(res, `[[`, "value")
+}
+
+# One item per (configuration, seed) pair
+cross_items <- function(cfgs, seeds) {
+  unlist(lapply(cfgs, function(cfg) lapply(seeds, function(s) list(cfg = cfg, s = s))),
+         recursive = FALSE)
+}
+
 EXP1_REGIMES   <- c("1/F", "0.5", "0.7", "1.0", "mixed")
 EXP2_SCHEDULES <- list(c(30L, 60L, 90L), c(15L, 60L, 105L), c(45L, 60L, 75L))
 OTHER_STREAMS  <- c("init", "search_add", "search_coopt", "entry")
@@ -79,25 +110,17 @@ cat("[2/5] Nesting: mu = 0 with S1 hooks loaded vs S0...\n")
 
 nest_seeds_e1 <- 3001:3020
 nest_seeds_e2 <- 4001:4005
-n_nest_e1 <- 0L
-n_nest_e2 <- 0L
 
-for (reg in EXP1_REGIMES) {
-  cfg <- make_sim_config(T_periods = 30L, regime = reg)
-  for (s in nest_seeds_e1) {
-    assert_identical(run_world(s, cfg), run_world(s, cfg, hooks = s1_hooks),
-                     sprintf("Exp 1 nesting (%s, seed %d)", reg, s))
-    n_nest_e1 <- n_nest_e1 + 1L
-  }
+check_nest <- function(it) {
+  assert_identical(run_world(it$s, it$cfg), run_world(it$s, it$cfg, hooks = s1_hooks),
+                   sprintf("Nesting (%s, seed %d)", it$cfg$regime_label, it$s))
 }
-for (tr in EXP2_SCHEDULES) {
-  cfg <- make_sim_config(T_periods = 120L, transitions = tr, allow_entry = TRUE)
-  for (s in nest_seeds_e2) {
-    assert_identical(run_world(s, cfg), run_world(s, cfg, hooks = s1_hooks),
-                     sprintf("Exp 2 nesting (%s, seed %d)", paste(tr, collapse = "-"), s))
-    n_nest_e2 <- n_nest_e2 + 1L
-  }
-}
+cfgs_e1 <- lapply(EXP1_REGIMES, function(reg) make_sim_config(T_periods = 30L, regime = reg))
+cfgs_e2 <- lapply(EXP2_SCHEDULES, function(tr) {
+  make_sim_config(T_periods = 120L, transitions = tr, allow_entry = TRUE)
+})
+n_nest_e1 <- length(run_checks(cross_items(cfgs_e1, nest_seeds_e1), check_nest))
+n_nest_e2 <- length(run_checks(cross_items(cfgs_e2, nest_seeds_e2), check_nest))
 
 # Exact ties are the only S0 draws on "choice_noise": check they nest too
 W_tie   <- matrix(0.5, nrow = 200L, ncol = 4L)
@@ -111,10 +134,10 @@ assert_identical(snapshot_rng_streams(rng_t0), snapshot_rng_streams(rng_t1),
 
 # Guard against a vacuous nesting test: switching S1 on must change outcomes
 cfg_on  <- make_sim_config(T_periods = 30L, regime = "0.5", delta = 0.1)
-n_moved <- sum(vapply(nest_seeds_e1, function(s) {
+n_moved <- sum(unlist(run_checks(nest_seeds_e1, function(s) {
   !identical(run_world(s, cfg_on)$period_metrics,
              run_world(s, cfg_on, hooks = s1_hooks)$period_metrics)
-}, logical(1L)))
+})))
 assert_true(n_moved > 0L, "S1 at delta = 0.1 changes at least one world")
 cat(sprintf("  [PASS] identical() runs: Exp 1 %d/%d, Exp 2 %d/%d.\n",
             n_nest_e1, length(EXP1_REGIMES) * length(nest_seeds_e1),
@@ -129,13 +152,11 @@ cat(sprintf("         Non-vacuous: delta = 0.1 changes %d/%d worlds (regime 0.5)
 #   - buyers are exactly the consumers with a non-empty acceptable set
 #   - the other four streams do not move during the call
 # ------------------------------------------------------------------------------
+AUDIT_FIELDS <- c("purchases", "violations", "size_gaps", "leaks", "periods", "non_argmax")
 audit <- new.env(parent = emptyenv())
-audit$purchases  <- 0L
-audit$violations <- 0L
-audit$size_gaps  <- 0L
-audit$leaks      <- 0L
-audit$periods    <- 0L
-audit$non_argmax <- 0L
+reset_audit <- function() {
+  for (nm in AUDIT_FIELDS) audit[[nm]] <- 0L
+}
 
 audited_choice <- function(W_mat, W_thresh, rng, config) {
   before  <- snapshot_rng_streams(rng)
@@ -164,27 +185,29 @@ audit_hooks <- make_hooks(market_choice = audited_choice)
 # ------------------------------------------------------------------------------
 cat("[3/5] Threshold invariance at mu in {0.0455, 10}...\n")
 
-thr_seeds   <- 5001:5020
-n_t1_worlds <- 0L
+thr_seeds <- 5001:5020
+cfgs_thr  <- list()
 for (mu in c(s1_mu_from_delta(0.1), 10)) {
   for (reg in EXP1_REGIMES) {
-    cfg <- make_mu_config(mu, T_periods = 30L, regime = reg)
-    for (s in thr_seeds) {
-      r_s0 <- run_world(s, cfg)
-      r_s1 <- run_world(s, cfg, hooks = audit_hooks)
-      assert_identical(r_s0$period_metrics$total_sales[1L], r_s1$period_metrics$total_sales[1L],
-                       sprintf("t = 1 total sales match S0 (mu = %.4f, %s, seed %d)", mu, reg, s))
-      n_t1_worlds <- n_t1_worlds + 1L
-    }
+    cfgs_thr[[length(cfgs_thr) + 1L]] <- make_mu_config(mu, T_periods = 30L, regime = reg)
   }
 }
-for (tr in EXP2_SCHEDULES) {
-  cfg <- make_mu_config(10, T_periods = 120L, transitions = tr, allow_entry = TRUE)
-  r_s0 <- run_world(5001L, cfg)
-  r_s1 <- run_world(5001L, cfg, hooks = audit_hooks)
+cfgs_thr_e2 <- lapply(EXP2_SCHEDULES, function(tr) {
+  make_mu_config(10, T_periods = 120L, transitions = tr, allow_entry = TRUE)
+})
+thr_items <- c(cross_items(cfgs_thr, thr_seeds), cross_items(cfgs_thr_e2, 5001L))
+thr_audit <- run_checks(thr_items, function(it) {
+  reset_audit()
+  r_s0 <- run_world(it$s, it$cfg)
+  r_s1 <- run_world(it$s, it$cfg, hooks = audit_hooks)
   assert_identical(r_s0$period_metrics$total_sales[1L], r_s1$period_metrics$total_sales[1L],
-                   sprintf("t = 1 total sales match S0 (Exp 2 %s)", paste(tr, collapse = "-")))
-  n_t1_worlds <- n_t1_worlds + 1L
+                   sprintf("t = 1 total sales match S0 (mu = %.4f, %s, seed %d)",
+                           it$cfg$mu, it$cfg$regime_label, it$s))
+  mget(AUDIT_FIELDS, envir = audit)
+})
+n_t1_worlds <- length(thr_audit)
+for (nm in AUDIT_FIELDS) {
+  audit[[nm]] <- sum(vapply(thr_audit, `[[`, integer(1L), nm))
 }
 assert_identical(audit$violations, 0L, "No purchase below W^i in any audited period")
 assert_identical(audit$size_gaps, 0L, "Buyers equal consumers with non-empty A_i in every period")
@@ -287,7 +310,7 @@ assert_identical(get(".Random.seed", envir = .GlobalEnv, inherits = FALSE), seed
                  "Global RNG untouched by S1")
 
 # 5c. Whole runs: same initial world, no search_coopt draws, no entry draws in Exp 1
-for (s in thr_seeds) {
+invisible(run_checks(thr_seeds, function(s) {
   r_s0 <- run_world(s, cfg_on)
   r_s1 <- run_world(s, cfg_on, hooks = s1_hooks)
   assert_identical(r_s0$consumers, r_s1$consumers, "Same consumers under S1")
@@ -295,7 +318,7 @@ for (s in thr_seeds) {
                    "init stream identical to S0 under S1")
   assert_identical(r_s1$rng_snapshot$counts[["search_coopt"]], 0L, "search_coopt untouched under S1")
   assert_identical(r_s1$rng_snapshot$counts[["entry"]], 0L, "entry untouched under S1 in Exp 1")
-}
+}))
 cfg_e2 <- make_sim_config(T_periods = 120L, transitions = EXP2_SCHEDULES[[1L]],
                           allow_entry = TRUE, delta = 0.1)
 r_e2   <- run_world(5001L, cfg_e2, hooks = s1_hooks)
