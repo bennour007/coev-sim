@@ -135,6 +135,7 @@ for (mode in c("redraw", "inherit")) {
   fs     <- r_d7$firms_summary
   entr   <- which(!is.na(fs$parent_id))
   same   <- fs$p_c[entr] == fs$p_c[match(fs$parent_id[entr], fs$firm_id)]
+  assert_true(length(entr) > 0L, sprintf("Run has entrants (%s)", mode))
   assert_true(all(fs$p_c > 0 & fs$p_c < 1), sprintf("All p_c in (0, 1) (%s)", mode))
   assert_true(if (mode == "inherit") all(same) else !any(same),
               sprintf("D-7 entrant propensity rule (%s)", mode))

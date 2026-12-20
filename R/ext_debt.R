@@ -72,6 +72,10 @@ debt_diagnostics <- function(run, tracker) {
   fs  <- run$firms_summary
   log <- debt_tracker_log(tracker)
 
+  if (anyDuplicated(log[c("t", "firm_id")]) > 0L) {
+    stop("Debt tracker holds more than one world; use a new tracker for each run.")
+  }
+
   in_debt   <- log[log$resources_after < 0L, , drop = FALSE]
   first_t   <- tapply(in_debt$t, factor(in_debt$firm_id, levels = fs$firm_id), min)
   first_t   <- as.integer(first_t)
@@ -79,6 +83,10 @@ debt_diagnostics <- function(run, tracker) {
   back      <- !is.na(log_first) & log$t > log_first & log$resources_before >= 0L
 
   used_debt <- fs$min_resources < 0L
+  if (!identical(used_debt, !is.na(first_t))) {
+    stop("Debt tracker does not belong to this run.")
+  }
+
   data.frame(
     firm_id      = fs$firm_id,
     birth_t      = fs$birth_t,

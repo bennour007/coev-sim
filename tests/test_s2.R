@@ -332,6 +332,15 @@ assert_identical(dg_h$first_debt_t, c(1L, 1L, NA, 2L), "first_debt_t")
 assert_identical(dg_h$recovered, c(TRUE, FALSE, FALSE, FALSE), "recovered flag")
 assert_identical(dg_h$rescued, c(TRUE, FALSE, FALSE, TRUE), "rescued flag")
 assert_identical(dg_h$unpaid_debt, c(0L, 2L, 0L, 1L), "unpaid_debt")
+
+# 5d. A reused tracker or one from another run is an error, not a wrong answer
+trk_r <- new_debt_tracker()
+hk_r  <- make_s2_hooks(trk_r)
+r_1   <- run_world(1L, cfg_on, hooks = hk_r)
+assert_true(is.data.frame(debt_diagnostics(r_1, trk_r)), "Fresh tracker accepted")
+r_2   <- run_world(2L, cfg_on, hooks = hk_r)
+assert_true(throws_error(debt_diagnostics(r_2, trk_r)), "Reused tracker rejected")
+assert_true(throws_error(debt_diagnostics(r_1, new_debt_tracker())), "Empty tracker rejected")
 cat("  [PASS] S2 callbacks draw nothing; diagnostics match a hand-built history.\n\n")
 
 cat("Debt usage in the invariant runs (descriptive, few worlds):\n")
