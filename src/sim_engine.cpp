@@ -1,910 +1,1274 @@
 // =============================================================================
 // src/sim_engine.cpp
 //
-// C++17 Rcpp translation of the simulation core from:
-//   R/co_evolution_replication.R (lines 48-322)
+// C++17 Rcpp simulation engine for the Experiment 1 Extension:
+//   "Who shapes the product: customers or investors?"
+//   (Continuous tastes [NEW 1] & Dual-block investor extension [NEW 2])
 //
-// Translates:
-//   - calc_modularity()    (R lines 50-54)
-//   - eval_char_perf()     (R lines 58-69)
-//   - eval_all_perf()      (R lines 72-74)
-//   - init_firm()          (R lines 77-95)
-//   - build_beta_matrix()  (R lines 98-104)
-//   - imitate_firm()       (R lines 107-129)
-//   - innovate_firm()      (R lines 133-210)
-//   - run_simulation()     (R lines 213-322)
+// Specification:
+//   - docs/extension.md
+//   - docs/reports/coordinator_plan.md (Sections 3 & 4)
 //
 // Exports:
-//   - run_simulation_cpp()       : single-replication entry point (8 columns)
-//   - run_simulation_batch_cpp() : batched-replication entry point (9 columns)
+//   - generate_worlds_cpp() : generates shared starting worlds (CRN across A/B/C/D)
+//   - run_batch_ext_cpp()   : runs Batches A, B, C, or D on shared starting worlds,
+//                             returning the locked 30-column DataFrame
 //
-// RNG & Behavioral Alignment Notes:
+// RNG Hygiene & Numerical Notes:
 //   1. All randomness uses R's single-threaded C RNG API (R::unif_rand(),
 //      R::rbinom()), protected automatically by Rcpp's RNGScope in exported
-//      wrappers. No <random>, rand(), or OpenMP RNG calls are used, ensuring
-//      full compatibility with R's "L'Ecuyer-CMRG" and {targets} seeding.
-//   2. Bit draws (sample(0:1, ...)) use (R::unif_rand() < 0.5 ? 0 : 1):
-//      identical Bernoulli(0.5) distribution, though individual trajectories
-//      differ from R 3.6+ sample.int(2) which uses R_unif_index(2).
-//   3. Focal-trait tie breaking (sample.int(length(top_f), 1L)) preserves the
-//      exact 1e-12 tie tolerance and uses floor(R::unif_rand() * k) on ties
-//      (clamped to k - 1).
-//   4. Market selection max.col(U_mat, ties.method = "random") matches base R's
-//      src/appl/maxcol.c relative tolerance of 1e-5 using two-pass reservoir
-//      sampling via R::unif_rand().
-//   5. Scalar inner products (B %*% W_prod) and sums (colMeans) may differ by
-//      ~1e-16 ULP from R's BLAS dgemm / 80-bit LDOUBLE accumulators.
-//   6. Parent sampling in Entry (Step 5) uses integer cumulative sales with
-//      R::unif_rand() * total_sales: identical categorical distribution to R's
-//      sample(..., prob = sales / sum(sales)), avoiding floating-point rounding
-//      and guaranteeing zero-sales firms are never selected.
+//      wrappers. No <random>, std::mt19937, std::rand(), or OpenMP RNG calls
+//      are used, guaranteeing compatibility with R's "L'Ecuyer-CMRG" and
+//      {targets} per-branch deterministic seeding.
+//   2. Market selection for both customers and investors matches base R's
+//      max.col(..., ties.method = "random") relative tolerance of 1e-5 using
+//      two-pass reservoir sampling via R::unif_rand().
+//   3. Focal-trait tie-breaking uses 1e-12 absolute tolerance with uniform
+//      selection among tied maxima.
+//   4. Fixed J = F_chars = 7 firms with no firm entry or imitation.
 // =============================================================================
 
 // Enable C++17 compilation flags when built via Rcpp::sourceCpp()
 // [[Rcpp::plugins(cpp17)]]
 
-#include <Rcpp.h>        // Rcpp types (DataFrame, NumericVector, IntegerVector), NA_REAL, R::unif_rand, R::rbinom, checkUserInterrupt
-#include <algorithm>     // std::fill, std::max
+#include <Rcpp.h>        // Rcpp types, NA_REAL, NA_INTEGER, R::unif_rand, R::rbinom, checkUserInterrupt
+#include <algorithm>     // std::fill, std::max, std::swap
 #include <cmath>         // std::abs, std::floor, std::log
-#include <cstddef>       // std::size_t for container indexing
-#include <cstdint>       // std::uint8_t for compact {0, 1} component bitstrings
-#include <memory>        // std::shared_ptr, std::make_shared for shared NK lookup tables
-#include <string>        // std::string for arbitrary-length NK bitstring keys (SSO for <= 15 chars on libstdc++)
-#include <unordered_map> // std::unordered_map for O(1) lazy NK lookup tables (mirrors R new.env(hash = TRUE))
-#include <utility>       // std::move for safe entrant insertion into std::vector<Firm>
-#include <vector>        // std::vector for dynamic firm state, sparse architecture, and scratch buffers
+#include <cstddef>       // std::size_t
+#include <cstdint>       // std::uint8_t
+#include <limits>        // std::numeric_limits
+#include <string>        // std::string (SSO for <= 15 chars on libstdc++)
+#include <unordered_map> // std::unordered_map for O(1) lazy NK lookup tables
+#include <utility>       // std::move
+#include <vector>        // std::vector
 
 namespace {
 
-// Hash table mapping a characteristic's polygeny bitstring (e.g. "0101") to its
-// lazily drawn performance value w_f in [0, 1]. Mirrors R's new.env(hash = TRUE)
-// in R/co_evolution_replication.R lines 58-69 and 80.
+// Lazy NK lookup table mapping a feature's polygeny bitstring (e.g. "0101")
+// to its performance value u_r in [0, 1].
 using LookupTable = std::unordered_map<std::string, double>;
 
-// Internal representation of a single firm (mirrors the R list in init_firm(),
-// R/co_evolution_replication.R lines 82-92).
-// Instead of storing a dense F x N matrix A, we store the exact isomorphic
-// sparse representation: row-wise ascending component indices poly_idx[f]
-// (which(A[f, ] == 1L)) and per-component pleiotropy counts pleio[n] (colSums(A)).
+// Single firm state under the dual-block 2 * F_chars (14-feature) architecture.
+// Rows 0 .. F_chars - 1 are customer features (w);
+// Rows F_chars .. 2 * F_chars - 1 are investor features (v).
 struct Firm {
-  int N = 1;                                        // Number of product components; mirrors ncol(firm$A) (R line 78)
-  std::vector<std::uint8_t> x;                      // Binary component bitstring in {0, 1}^N; mirrors firm$x (R line 79)
-  std::vector<std::vector<int>> poly_idx;           // Length F_chars; poly_idx[f] holds ascending 0-based n where A[f, n] == 1
-  std::vector<int> pleio;                           // Length N; pleio[n] = sum_f A[f, n] = colSums(A)[n] (R line 51)
-  std::vector<std::shared_ptr<LookupTable>> tables; // Length F_chars; shared mutable NK maps (R lines 80, 119, 193)
-  std::vector<double> w;                            // Length F_chars; current performance vector w_f (R lines 86, 93)
-  int resources = 0;                                // Cumulative unit sales / R&D budget; mirrors firm$resources (R line 87)
-  int zero_streak = 0;                              // Consecutive periods with 0 sales; mirrors firm$zero_streak (R line 88)
-  bool alive = true;                                // Survival flag (false once zero_streak >= 3); mirrors firm$alive (R line 89)
-  std::vector<double> last_beta;                    // Length F_chars; mean preference of last buyers; mirrors firm$last_beta (R line 90)
-  int attempts_cur = 0;                             // Failed Gear 2 attempts since last success; mirrors firm$attempts_cur (R line 91)
+  int N = 1;                              // Component count (starts at 1)
+  std::vector<std::uint8_t> x;            // Binary component bitstring in {0, 1}^N
+  std::vector<std::vector<int>> poly_idx; // Length 2*F_chars; ascending 0-based component indices per row
+  std::vector<int> pleio_cust;            // Length N; count of customer rows (0..F-1) touched by component n
+  std::vector<int> pleio_inv;             // Length N; count of investor rows (F..2F-1) touched by component n
+  std::vector<LookupTable> tables;        // Length 2*F_chars; independent NK hash maps (no entry/imitation)
+  std::vector<double> u;                  // Length 2*F_chars; u[0..F-1] = w, u[F..2F-1] = v
+  double cash = 0.0;                      // Continuous R&D budget (must be double because p ~ U(0, 2))
+  int no_income_streak = 0;               // Consecutive periods with Y_j <= 1e-12 (exit at >= 3)
+  bool alive = true;                      // Survival flag
+  std::vector<double> last_omega;         // Length 2*F_chars; revenue-weighted steering vector
+  int attempts_cur = 0;                   // Cumulative Gear 2 attempts since last Gear 2 success
+  bool is_early_loser = false;            // Set at t = 1: true iff period-1 customer sales S_{j,1} == 0
+  int recent_cust_sales[3] = {0, 0, 0};   // Rolling 3-period customer sales ring buffer
 };
 
-// Return bundle from innovate_firm() (mirrors R/co_evolution_replication.R
-// lines 161, 200-205, 209). Firm itself is mutated in place by reference.
-struct InnovateResult {
-  bool arch_success = false;  // TRUE iff Gear 2 architectural innovation succeeded
-  double attempts = NA_REAL;  // Cumulative Gear 2 attempts upon success, else NA_REAL
-  double new_pleio = NA_REAL; // Pleiotropy of the newly added component upon success, else NA_REAL
+// Return bundle from innovate_firm_ext() for Gear 2 architectural successes.
+struct InnovateExtResult {
+  bool arch_success = false;
+  double tries_uncensored = NA_REAL;
+  double tries_within_period = NA_REAL;
+  double new_pleio_cust = NA_REAL;
+  double new_pleio_whole = NA_REAL;
+  double spillover = NA_REAL;
 };
 
-// Raw pointer view into pre-allocated Rcpp output vectors so run_simulation_core()
-// writes directly at row_offset with zero per-replication heap allocations.
-struct OutputBuffers {
-  double* n_firms;      // Output column: surviving firm count at period t (double, NA_REAL default)
-  double* modularity;   // Output column: mean Frenken modularity index M across surviving firms
-  double* resources;    // Output column: mean accumulated resources across surviving firms
-  double* components;   // Output column: mean number of components N across surviving firms
-  double* leader_share; // Output column: 100 * max(sales) / sum(sales) (0.0 if n_surv > 0 && sum(sales) == 0)
-  double* attempts;     // Output column: mean Gear 2 attempts across firms succeeding in period t
-  double* new_pleio;    // Output column: mean pleiotropy of newly added components in period t
+// Raw pointer view into the pre-allocated 30-column DataFrame buffers.
+struct ExtOutputBuffers {
+  int* world_id;
+  int* t;
+  double* beta;
+  double* alpha;
+  double* p;
+  double* n_firms;
+  int* total_sales;
+  int* total_backers;
+  double* mod_cust;
+  double* mod_inv;
+  double* mod_whole;
+  double* cash;
+  double* components;
+  double* mod_cust_sw;
+  double* mod_whole_sw;
+  double* cash_sw;
+  double* components_sw;
+  int* n_arch_success;
+  double* tries_uncensored;
+  double* tries_within_period;
+  double* new_pleio_cust;
+  double* new_pleio_whole;
+  double* spillover;
+  int* n_early_losers;
+  int* loser_dead;
+  int* loser_alive_no_cust;
+  int* loser_alive_with_cust;
+  int* winner_dead;
+  int* winner_alive_no_cust;
+  int* winner_alive_with_cust;
+};
+
+// Interval-window accumulator for Gear 2 architectural innovation events in (t_prev, t].
+struct WindowAccum {
+  int n_arch = 0;
+  double sum_tries_uncensored = 0.0;
+  double sum_tries_within_period = 0.0;
+  double sum_new_pleio_cust = 0.0;
+  double sum_new_pleio_whole = 0.0;
+  double sum_spillover = 0.0;
+
+  inline void reset() {
+    n_arch = 0;
+    sum_tries_uncensored = 0.0;
+    sum_tries_within_period = 0.0;
+    sum_new_pleio_cust = 0.0;
+    sum_new_pleio_whole = 0.0;
+    sum_spillover = 0.0;
+  }
+
+  inline void add(const InnovateExtResult& res) {
+    n_arch += 1;
+    sum_tries_uncensored += res.tries_uncensored;
+    sum_tries_within_period += res.tries_within_period;
+    sum_new_pleio_cust += res.new_pleio_cust;
+    sum_new_pleio_whole += res.new_pleio_whole;
+    sum_spillover += res.spillover;
+  }
+
+  inline void flush_to(ExtOutputBuffers& out, R_xlen_t out_idx) const {
+    out.n_arch_success[out_idx] = n_arch;
+    if (n_arch > 0) {
+      const double denom = static_cast<double>(n_arch);
+      out.tries_uncensored[out_idx] = sum_tries_uncensored / denom;
+      out.tries_within_period[out_idx] = sum_tries_within_period / denom;
+      out.new_pleio_cust[out_idx] = sum_new_pleio_cust / denom;
+      out.new_pleio_whole[out_idx] = sum_new_pleio_whole / denom;
+      out.spillover[out_idx] = sum_spillover / denom;
+    }
+    // If n_arch == 0, the 5 Gear 2 averages remain at their NA_REAL defaults.
+  }
 };
 
 // -----------------------------------------------------------------------------
-// Helper: draw_binary_bit()
-// Draws a single uniform bit in {0, 1}.
-// Mirrors R's sample(0:1, 1) (R lines 79, 112, 184).
-// RNG caveat: R 3.6+ sample.int(2) uses R_unif_index(2) (lowest bits of a
-// 32-bit scaled draw), whereas R::unif_rand() < 0.5 uses the high bit.
-// Distribution is identically Bernoulli(0.5), though trajectories differ.
+// RNG Helpers (strictly R's C RNG API)
 // -----------------------------------------------------------------------------
 inline std::uint8_t draw_binary_bit() {
-  // Draw U ~ Uniform(0, 1) from R's RNG and map < 0.5 -> 0, >= 0.5 -> 1
   return static_cast<std::uint8_t>(R::unif_rand() < 0.5 ? 0 : 1);
 }
 
-// -----------------------------------------------------------------------------
-// calc_modularity()
-// Computes Frenken (2006) modularity index M in [0, 1] from firm.pleio and N.
-// Mirrors calc_modularity(A, F_chars) in R/co_evolution_replication.R lines 50-54:
-//   P_n <- colSums(A)                       # R line 51 (stored in firm.pleio)
-//   N   <- ncol(A)                          # R line 52 (stored in firm.N)
-//   1 - sum(log(P_n, base = F_chars)) / N   # R line 53
-// -----------------------------------------------------------------------------
-inline double calc_modularity(const Firm& firm, int F_chars) {
-  // Precompute ln(F_chars) for base-F_chars logarithm conversion (F_chars >= 2)
-  const double log_F = std::log(static_cast<double>(F_chars));
-  // Accumulator for sum_{n=0}^{N-1} log_{F_chars}(P_n)
-  double sum_log_base_F = 0.0;
-  // Iterate over every component n = 0 .. N - 1 (R line 51-53)
-  for (int n = 0; n < firm.N; ++n) {
-    // firm.pleio[n] is always >= 1 (initial component has F_chars; added components include f_star)
-    sum_log_base_F += std::log(static_cast<double>(firm.pleio[n])) / log_F;
+inline int draw_uniform_int(int k) {
+  int pick = static_cast<int>(std::floor(R::unif_rand() * static_cast<double>(k)));
+  if (pick >= k) {
+    pick = k - 1;
   }
-  // Return M = 1 - (1 / N) * sum log_{F_chars}(P_n) (R line 53)
-  return 1.0 - sum_log_base_F / static_cast<double>(firm.N);
+  if (pick < 0) {
+    pick = 0;
+  }
+  return pick;
 }
 
 // -----------------------------------------------------------------------------
-// eval_char_perf()
-// Lazy lookup / draw of performance w_f for characteristic f given bitstring x_vec.
-// Mirrors eval_char_perf(firm, f, x_vec) in R/co_evolution_replication.R lines 58-69.
-// Reuses caller-owned key_buf to avoid heap allocations on cache hits.
+// Modularity Helpers (Dual-Block & Whole-Product)
+//   M = 1 - (1 / N_active) * sum_{n: P_n > 0} log_F(P_n)
+// -----------------------------------------------------------------------------
+inline double calc_mod_cust(const Firm& firm, double log_F) {
+  double sum_log = 0.0;
+  int count = 0;
+  for (int n = 0; n < firm.N; ++n) {
+    const int p_c = firm.pleio_cust[n];
+    if (p_c > 0) {
+      sum_log += std::log(static_cast<double>(p_c)) / log_F;
+      ++count;
+    }
+  }
+  // Component 0 always has pleio_cust[0] == F_chars > 0, so count >= 1.
+  return (count > 0) ? (1.0 - sum_log / static_cast<double>(count)) : NA_REAL;
+}
+
+inline double calc_mod_inv(const Firm& firm, double log_F) {
+  double sum_log = 0.0;
+  int count = 0;
+  for (int n = 0; n < firm.N; ++n) {
+    const int p_i = firm.pleio_inv[n];
+    if (p_i > 0) {
+      sum_log += std::log(static_cast<double>(p_i)) / log_F;
+      ++count;
+    }
+  }
+  // Component 0 always has pleio_inv[0] == F_chars > 0, so count >= 1.
+  return (count > 0) ? (1.0 - sum_log / static_cast<double>(count)) : NA_REAL;
+}
+
+inline double calc_mod_whole(const Firm& firm, double log_2F) {
+  double sum_log = 0.0;
+  for (int n = 0; n < firm.N; ++n) {
+    const int p_w = firm.pleio_cust[n] + firm.pleio_inv[n];
+    // Every component touches at least f_star, so p_w >= 1.
+    sum_log += std::log(static_cast<double>(p_w)) / log_2F;
+  }
+  return 1.0 - sum_log / static_cast<double>(firm.N);
+}
+
+// -----------------------------------------------------------------------------
+// Lazy NK Performance Evaluation
 // -----------------------------------------------------------------------------
 inline double eval_char_perf(
     Firm& firm,
-    int f,
+    int r,
     const std::vector<std::uint8_t>& x_vec,
     std::string& key_buf
 ) {
-  // Retrieve ascending 0-based indices of components affecting trait f (R line 59: which(firm$A[f, ] == 1L))
-  const std::vector<int>& p_idx = firm.poly_idx[f];
-  // Resize reusable string buffer to match polygeny K_f of characteristic f
+  const std::vector<int>& p_idx = firm.poly_idx[r];
   const std::size_t k_len = p_idx.size();
   key_buf.resize(k_len);
-  // Build bitstring key character-by-character (R line 60: paste0(x_vec[poly_idx], collapse = ""))
   for (std::size_t i = 0; i < k_len; ++i) {
-    // Convert binary value 0/1 to ASCII '0'/'1'
     key_buf[i] = static_cast<char>('0' + x_vec[p_idx[i]]);
   }
-  // Dereference shared mutable lookup table for trait f (R line 61: env_f <- firm$tables[[f]])
-  LookupTable& table_f = *firm.tables[f];
-  // Single hash-table lookup (R line 62: val <- env_f[[key]])
-  const auto it = table_f.find(key_buf);
-  if (it != table_f.end()) {
-    // Cache hit: return previously drawn performance value (R line 68)
+  LookupTable& table_r = firm.tables[r];
+  const auto it = table_r.find(key_buf);
+  if (it != table_r.end()) {
     return it->second;
   }
-  // Cache miss: draw fresh U(0, 1) from R's RNG (R line 65: val <- runif(1))
   const double val = R::unif_rand();
-  // Store in shared table so this firm and any imitating peers observe the same value (R line 66)
-  table_f.emplace(key_buf, val);
-  // Return newly drawn value (R line 68)
+  table_r.emplace(key_buf, val);
   return val;
 }
 
-// -----------------------------------------------------------------------------
-// eval_all_perf()
-// Evaluates all F_chars characteristics for firm's current bitstring firm.x,
-// updating firm.w in place in ascending f = 0 .. F_chars - 1 order.
-// Mirrors eval_all_perf(firm, x_vec = firm$x) in R/co_evolution_replication.R lines 72-74.
-// -----------------------------------------------------------------------------
-inline void eval_all_perf(Firm& firm, int F_chars, std::string& key_buf) {
-  // Loop in ascending trait order 0 .. F_chars - 1 to match R's vapply(seq_len(F_chars), ...) RNG order (R line 73)
-  for (int f = 0; f < F_chars; ++f) {
-    firm.w[f] = eval_char_perf(firm, f, firm.x, key_buf);
+inline void eval_all_perf(Firm& firm, int F_total, std::string& key_buf) {
+  for (int r = 0; r < F_total; ++r) {
+    firm.u[r] = eval_char_perf(firm, r, firm.x, key_buf);
   }
 }
 
 // -----------------------------------------------------------------------------
-// init_firm()
-// Initializes a new firm with N = 1 fully integrated component (pleiotropy = F_chars).
-// Mirrors init_firm(F_chars) in R/co_evolution_replication.R lines 77-95.
+// Preference Matrix Builder (Customers or Investors)
 // -----------------------------------------------------------------------------
-Firm init_firm(int F_chars, std::string& key_buf) {
-  // Construct firm with default scalar fields (N=1, resources=0, zero_streak=0, alive=true, attempts_cur=0)
-  Firm firm;
-  // Single component N = 1 (R line 78: matrix(1L, nrow = F_chars, ncol = 1L))
-  firm.N = 1;
-  // Draw initial 1-bit component state in {0, 1} (R line 79: sample(0:1, 1))
-  firm.x.assign(1, draw_binary_bit());
-  // Every characteristic f = 0 .. F_chars - 1 depends on component 0 (R line 78)
-  firm.poly_idx.assign(F_chars, std::vector<int>{0});
-  // Component 0 has pleiotropy equal to F_chars (R line 78)
-  firm.pleio.assign(1, F_chars);
-  // Allocate F_chars independent empty lookup tables (R line 80: replicate(F_chars, new.env(...)))
-  firm.tables.resize(F_chars);
-  for (int f = 0; f < F_chars; ++f) {
-    firm.tables[f] = std::make_shared<LookupTable>();
-  }
-  // Initialize performance vector w to length F_chars (R line 86)
-  firm.w.assign(F_chars, 0.0);
-  // Initialize scalar state (R lines 87-89, 91)
-  firm.resources = 0;
-  firm.zero_streak = 0;
-  firm.alive = true;
-  firm.attempts_cur = 0;
-  // Initialize diffuse prior preference vector 1 / F_chars (R line 90: rep(1 / F_chars, F_chars))
-  firm.last_beta.assign(F_chars, 1.0 / static_cast<double>(F_chars));
-  // Populate initial performance vector w via lazy lookup (R line 93: firm$w <- eval_all_perf(firm))
-  eval_all_perf(firm, F_chars, key_buf);
-  // Return initialized firm (R line 94)
-  return firm;
-}
-
-// -----------------------------------------------------------------------------
-// build_beta_matrix()
-// Fills flat row-major consumer preference matrix B (I_cons x F_chars) for
-// period t's beta_mode.
-// Mirrors build_beta_matrix(modal_chars, beta_mode, F_chars) in
-// R/co_evolution_replication.R lines 98-104.
-// -----------------------------------------------------------------------------
-inline void build_beta_matrix(
-    const std::vector<int>& modal_chars,
-    double beta_mode,
+inline void build_pref_matrix(
+    const int* fav_col,
+    int n_agents,
+    double focus,
     int F_chars,
-    std::vector<double>& B_out
+    std::vector<double>& M_out
 ) {
-  // Number of consumers I = length(modal_chars) (R line 99)
-  const int I_cons = static_cast<int>(modal_chars.size());
-  // Off-modal characteristic weight (R line 100: (1 - beta_mode) / (F_chars - 1))
-  const double other_w = (1.0 - beta_mode) / static_cast<double>(F_chars - 1);
-  // Fill entire I_cons x F_chars matrix with other_w (R line 101)
-  std::fill(B_out.begin(), B_out.end(), other_w);
-  // Assign modal preference weight beta_mode for each consumer's modal trait (R line 102)
-  for (int i = 0; i < I_cons; ++i) {
-    // Row i, column modal_chars[i] (0-based equivalent of B[cbind(seq_len(I), modal_chars)])
-    B_out[static_cast<std::size_t>(i) * static_cast<std::size_t>(F_chars) +
-          static_cast<std::size_t>(modal_chars[i])] = beta_mode;
+  const double other_w = (1.0 - focus) / static_cast<double>(F_chars - 1);
+  std::fill(M_out.begin(), M_out.end(), other_w);
+  for (int i = 0; i < n_agents; ++i) {
+    M_out[static_cast<std::size_t>(i) * static_cast<std::size_t>(F_chars) +
+          static_cast<std::size_t>(fav_col[i])] = focus;
   }
 }
 
 // -----------------------------------------------------------------------------
-// imitate_firm()
-// Creates an entrant that imperfectly imitates an incumbent firm (Experiment 2).
-// Mirrors imitate_firm(incumbent) in R/co_evolution_replication.R lines 107-129.
-//
-// Reference Semantics:
-//   entrant.tables = incumbent.tables copies the F_chars std::shared_ptr handles,
-//   so entrant and incumbent share the exact same mutable LookupTable objects.
-//   Any unvisited bitstring evaluated by either firm is visible to both,
-//   matching R's new.env(hash = TRUE) reference semantics 1:1.
-//   This is safe because Gear 2 architectural innovation replaces firm.tables[f]
-//   with a fresh std::make_shared<LookupTable>() ONLY for affected traits.
+// Two-Pass max.col(..., ties.method = "random") with 1e-5 Relative Tolerance
+// Returns index into [0, J_alive) of the chosen alive firm.
 // -----------------------------------------------------------------------------
-Firm imitate_firm(const Firm& incumbent, int F_chars, std::string& key_buf) {
-  // Construct entrant firm
-  Firm entrant;
-  // Copy component count N_comp = ncol(incumbent$A) (R line 109)
-  entrant.N = incumbent.N;
-  // Draw random starting bitstring x_init in {0, 1}^N (R line 112: sample(0:1, N_comp, replace = TRUE))
-  entrant.x.resize(entrant.N);
-  for (int n = 0; n < entrant.N; ++n) {
-    entrant.x[n] = draw_binary_bit();
+inline int choose_best_firm_maxcol(const double* scores, int J_alive, double row_max) {
+  int chosen_pos = 0;
+  int n_ties = 0;
+  const double abs_row_max = std::abs(row_max);
+  for (int pos = 0; pos < J_alive; ++pos) {
+    const double val = scores[pos];
+    const double tol = 1e-5 * std::max(abs_row_max, std::abs(val));
+    if (std::abs(val - row_max) <= tol) {
+      ++n_ties;
+      if (n_ties == 1 || (R::unif_rand() * static_cast<double>(n_ties) < 1.0)) {
+        chosen_pos = pos;
+      }
+    }
   }
-  // Value-copy sparse architecture (mirrors R's copy-on-modify A = incumbent$A, R line 117)
-  entrant.poly_idx = incumbent.poly_idx;
-  entrant.pleio = incumbent.pleio;
-  // Share mutable lookup tables via shared_ptr copy (R line 119: tables = incumbent$tables)
-  entrant.tables = incumbent.tables;
-  // Initialize performance vector and fresh firm state (R lines 120-125)
-  entrant.w.assign(F_chars, 0.0);
-  entrant.resources = 0;
-  entrant.zero_streak = 0;
-  entrant.alive = true;
-  entrant.last_beta.assign(F_chars, 1.0 / static_cast<double>(F_chars));
-  entrant.attempts_cur = 0;
-  // Evaluate performance on the shared landscape (R line 127: entrant$w <- eval_all_perf(entrant))
-  eval_all_perf(entrant, F_chars, key_buf);
-  // Return entrant (R line 128)
-  return entrant;
+  return chosen_pos;
 }
 
 // -----------------------------------------------------------------------------
-// innovate_firm()
-// Executes one period of innovation (Gear 1 component search, then Gear 2
-// Altenberg architectural innovation) for a surviving firm.
-// Mirrors innovate_firm(firm) in R/co_evolution_replication.R lines 133-210.
+// Steps 5-7: Target Selection, Gear 1 Free Search, Gear 2 Paid Search
 // -----------------------------------------------------------------------------
-InnovateResult innovate_firm(Firm& firm, int F_chars, std::string& key_buf) {
-  // Reference to firm's perceived customer preference weights (R line 135: beta_bar <- firm$last_beta)
-  const std::vector<double>& beta_bar = firm.last_beta;
+InnovateExtResult innovate_firm_ext(
+    Firm& firm,
+    int F_chars,
+    int F_total,
+    std::string& key_buf,
+    std::vector<int>& top_r,
+    std::vector<int>& new_col,
+    std::vector<int>& affected,
+    std::vector<double>& u_new
+) {
+  const std::vector<double>& omega = firm.last_omega;
 
-  // --- Step 1: Search direction (R lines 137-140) ---
-  // Find maximum preference weight across all F_chars traits (R line 138: max_val <- max(beta_bar))
-  double max_val = beta_bar[0];
-  for (int f = 1; f < F_chars; ++f) {
-    if (beta_bar[f] > max_val) {
-      max_val = beta_bar[f];
+  // --- Step 5: Target selection (random uniform tie-breaking within 1e-12) ---
+  double max_val = omega[0];
+  for (int r = 1; r < F_total; ++r) {
+    if (omega[r] > max_val) {
+      max_val = omega[r];
     }
   }
-  // Collect all traits tied for maximum within 1e-12 tolerance (R line 139: which(abs(beta_bar - max_val) < 1e-12))
-  std::vector<int> top_f;
-  top_f.reserve(F_chars);
-  for (int f = 0; f < F_chars; ++f) {
-    if (std::abs(beta_bar[f] - max_val) < 1e-12) {
-      top_f.push_back(f);
+  top_r.clear();
+  for (int r = 0; r < F_total; ++r) {
+    if (std::abs(omega[r] - max_val) < 1e-12) {
+      top_r.push_back(r);
     }
   }
-  // Select focal trait f_star uniformly among tied maxima (R line 140: top_f[sample.int(length(top_f), 1L)])
-  // RNG caveat: when top_f.size() > 1, floor(unif_rand() * k) has the exact same
-  // uniform distribution as R 3.6+ sample.int(k, 1L) (R_unif_index), though trajectories differ.
-  int f_star = top_f[0];
-  if (top_f.size() > 1) {
-    int pick = static_cast<int>(std::floor(R::unif_rand() * static_cast<double>(top_f.size())));
-    // Clamp in case of the theoretical unif_rand() == 1.0 boundary
-    if (pick >= static_cast<int>(top_f.size())) {
-      pick = static_cast<int>(top_f.size()) - 1;
-    }
-    f_star = top_f[pick];
+  int f_star = top_r[0];
+  if (top_r.size() > 1) {
+    f_star = top_r[draw_uniform_int(static_cast<int>(top_r.size()))];
   }
 
-  // --- Step 2: Gear 1 — Component innovation (R lines 142-162) ---
-  // Greedy 1-bit local search over all components n in poly_idx[f_star] (R line 143)
+  // --- Step 6: Gear 1 — Free greedy 1-bit flip over poly_idx[f_star] ---
   const std::vector<int>& poly_fstar = firm.poly_idx[f_star];
-  // Baseline performance of focal trait f_star (R line 144: best_w <- firm$w[f_star])
-  double best_w = firm.w[f_star];
-  // Track index of best single-bit flip (-1 mirrors R's best_x <- NULL, R line 145)
+  double best_u = firm.u[f_star];
   int best_n = -1;
 
-  // Test flipping each component affecting f_star in ascending order (R lines 147-155)
   for (int n : poly_fstar) {
-    // Flip bit n in place (mirrors x_cand <- firm$x; x_cand[n] <- 1L - x_cand[n], R lines 148-149)
     firm.x[n] ^= static_cast<std::uint8_t>(1);
-    // Evaluate focal trait f_star under candidate bitstring (R line 150)
-    const double w_cand = eval_char_perf(firm, f_star, firm.x, key_buf);
-    // Restore bit n so firm.x remains unchanged for subsequent candidates
+    const double u_cand = eval_char_perf(firm, f_star, firm.x, key_buf);
     firm.x[n] ^= static_cast<std::uint8_t>(1);
-    // Strictly better improvement updates greedy best (R lines 151-154: if (w_cand > best_w))
-    if (w_cand > best_w) {
-      best_w = w_cand;
+    if (u_cand > best_u) {
+      best_u = u_cand;
       best_n = n;
     }
   }
 
-  // If component innovation succeeded, adopt winning bit flip and stop for this period (R lines 158-162)
-  // Note: firm.attempts_cur is intentionally NOT reset on Gear 1 success (mirrors R lines 158-162).
+  // If Gear 1 succeeds, commit winning flip, re-evaluate all 2*F_chars rows,
+  // and stop for this period (intentionally leaving attempts_cur untouched).
   if (best_n != -1) {
-    // Commit winning 1-bit flip (R line 159: firm$x <- best_x)
     firm.x[best_n] ^= static_cast<std::uint8_t>(1);
-    // Re-evaluate all F_chars traits; f_star's winning key is already cached so only other affected traits draw RNG (R line 160)
-    eval_all_perf(firm, F_chars, key_buf);
-    // Return non-architectural result with NA_REAL attempts and new_pleio (R line 161)
-    return InnovateResult{false, NA_REAL, NA_REAL};
+    eval_all_perf(firm, F_total, key_buf);
+    return InnovateExtResult{};
   }
 
-  // --- Step 3: Gear 2 — Architectural innovation (Altenberg constructional selection, R lines 164-209) ---
-  // Compute current weighted product score sum(beta_bar * firm$w) (R line 166)
+  // --- Step 7: Gear 2 — Paid architectural search (while cash >= 1 - 1e-12) ---
   double old_score = 0.0;
-  for (int f = 0; f < F_chars; ++f) {
-    old_score += beta_bar[f] * firm.w[f];
+  for (int r = 0; r < F_total; ++r) {
+    old_score += omega[r] * firm.u[r];
   }
 
-  // Scratch buffers reused across Gear 2 while-loop iterations
-  std::vector<int> new_col(F_chars);
-  std::vector<int> affected;
-  affected.reserve(F_chars);
-  std::vector<double> w_new(F_chars);
+  int tries_this_period = 0;
 
-  // Attempt architectural innovations while resources > 0, stopping at first success (R line 168)
-  while (firm.resources > 0) {
-    // Spend 1 unit of resources and increment persistent attempt counter (R lines 169-170)
-    firm.resources -= 1;
+  while (firm.cash >= 1.0 - 1e-12) {
+    firm.cash = std::max(0.0, firm.cash - 1.0);
     firm.attempts_cur += 1;
+    tries_this_period += 1;
 
-    // Draw pleiotropy column: call R::rbinom(1.0, 0.5) for all F_chars before forcing f_star = 1
-    // to match R's exact RNG consumption (R lines 173-174: rbinom(F_chars, 1L, 0.5); new_col[f_star] <- 1L)
-    for (int f = 0; f < F_chars; ++f) {
-      new_col[f] = static_cast<int>(R::rbinom(1.0, 0.5));
+    // Draw 2*F_chars independent Bernoulli(0.5) flags via R::rbinom before forcing f_star = 1.
+    for (int r = 0; r < F_total; ++r) {
+      new_col[r] = static_cast<int>(R::rbinom(1.0, 0.5));
     }
     new_col[f_star] = 1;
 
-    // Collect ascending indices of affected traits (R line 175: affected <- which(new_col == 1L))
     affected.clear();
-    for (int f = 0; f < F_chars; ++f) {
-      if (new_col[f] == 1) {
-        affected.push_back(f);
+    int p_cust = 0;
+    int p_inv = 0;
+    for (int r = 0; r < F_total; ++r) {
+      if (new_col[r] == 1) {
+        affected.push_back(r);
+        if (r < F_chars) {
+          ++p_cust;
+        } else {
+          ++p_inv;
+        }
       }
     }
 
-    // Copy current performance vector and redraw ONLY affected traits (R lines 178-179)
-    w_new = firm.w;
-    for (int f : affected) {
-      w_new[f] = R::unif_rand();
+    // Redraw affected rows ~ U(0, 1), keeping unaffected rows unchanged.
+    u_new = firm.u;
+    for (int r : affected) {
+      u_new[r] = R::unif_rand();
     }
 
-    // Compute candidate weighted score sum(beta_bar * w_new) (R line 180)
     double new_score = 0.0;
-    for (int f = 0; f < F_chars; ++f) {
-      new_score += beta_bar[f] * w_new[f];
+    for (int r = 0; r < F_total; ++r) {
+      new_score += omega[r] * u_new[r];
     }
 
-    // Accept new component iff candidate score strictly exceeds old_score (R line 182)
+    // Accept iff candidate score strictly exceeds old_score.
     if (new_score > old_score) {
-      // Draw initial binary allele for the new component (R line 184: new_bit <- sample(0:1, 1))
       const std::uint8_t new_bit = draw_binary_bit();
-      // Index of the newly appended component (0-based, equals old firm.N)
       const int new_comp_idx = firm.N;
-      // Expand component count, bitstring x, and pleiotropy vector (R lines 185-186)
       firm.N += 1;
       firm.x.push_back(new_bit);
-      const int new_pleio_val = static_cast<int>(affected.size());
-      firm.pleio.push_back(new_pleio_val);
+      firm.pleio_cust.push_back(p_cust);
+      firm.pleio_inv.push_back(p_inv);
 
-      // Update sparse architecture and allocate fresh LookupTables ONLY for affected traits (R lines 188-194)
-      // Unaffected traits retain their existing shared_ptr tables (valid because poly_idx[f] is unchanged).
-      for (int f : affected) {
-        // Append new component index to poly_idx[f] (preserves ascending order)
-        firm.poly_idx[f].push_back(new_comp_idx);
-        // Allocate a brand-new lookup table (R line 189: new.env(hash = TRUE, parent = emptyenv()))
-        auto fresh_tbl = std::make_shared<LookupTable>();
-        // Construct key_f for firm.x restricted to updated poly_idx[f] (R lines 190-191)
-        const std::vector<int>& poly_f = firm.poly_idx[f];
-        const std::size_t k_len = poly_f.size();
+      for (int r : affected) {
+        firm.poly_idx[r].push_back(new_comp_idx);
+        const std::vector<int>& poly_r = firm.poly_idx[r];
+        const std::size_t k_len = poly_r.size();
         key_buf.resize(k_len);
         for (std::size_t i = 0; i < k_len; ++i) {
-          key_buf[i] = static_cast<char>('0' + firm.x[poly_f[i]]);
+          key_buf[i] = static_cast<char>('0' + firm.x[poly_r[i]]);
         }
-        // Seed fresh table with accepted performance w_new[f] (R line 192: assign(key_f, w_new[f], envir = env_f))
-        fresh_tbl->emplace(key_buf, w_new[f]);
-        // Replace firm's table handle for trait f without mutating parent/sibling tables (R line 193)
-        firm.tables[f] = std::move(fresh_tbl);
+        firm.tables[r] = LookupTable();
+        firm.tables[r].emplace(key_buf, u_new[r]);
       }
-      // Commit accepted performance vector (R line 195: firm$w <- w_new)
-      firm.w = w_new;
+      firm.u = u_new;
 
-      // Record total cumulative attempts since last Gear 2 success and reset counter to 0 (R lines 197-198)
-      const double attempts_needed = static_cast<double>(firm.attempts_cur);
+      const double uncensored = static_cast<double>(firm.attempts_cur);
       firm.attempts_cur = 0;
+      const double within_per = static_cast<double>(tries_this_period);
+      const double spill = static_cast<double>((f_star < F_chars) ? p_inv : p_cust);
 
-      // Return Gear 2 success metrics (R lines 200-205)
-      return InnovateResult{true, attempts_needed, static_cast<double>(new_pleio_val)};
+      return InnovateExtResult{
+          true,
+          uncensored,
+          within_per,
+          static_cast<double>(p_cust),
+          static_cast<double>(p_cust + p_inv),
+          spill
+      };
     }
   }
 
-  // Resources exhausted without Gear 2 success; attempts_cur persists to next period (R line 209)
-  return InnovateResult{false, NA_REAL, NA_REAL};
+  // Cash exhausted without Gear 2 success; attempts_cur persists to next period.
+  return InnovateExtResult{};
 }
 
 // -----------------------------------------------------------------------------
-// run_simulation_core()
-// Executes a single replication of the co-evolution model for T_periods,
-// writing period metrics directly into pre-allocated OutputBuffers starting at
-// row_offset.
-// Mirrors run_simulation() in R/co_evolution_replication.R lines 213-322.
+// Early-loser / Early-winner 3-Fate Counter Helper
 // -----------------------------------------------------------------------------
-void run_simulation_core(
-    int T_periods,
-    const double* beta_schedule,
-    bool allow_entry,
-    int n_entrants,
+inline void write_fate_counts(
+    const std::vector<Firm>& firms,
     int F_chars,
-    R_xlen_t row_offset,
-    OutputBuffers& out
+    ExtOutputBuffers& out,
+    R_xlen_t out_idx
 ) {
-  // Number of consumers I_cons = 10 * F_chars (R line 218)
-  const int I_cons = 10 * F_chars;
+  int n_losers = 0;
+  int l_dead = 0;
+  int l_alive_no = 0;
+  int l_alive_with = 0;
+  int w_dead = 0;
+  int w_alive_no = 0;
+  int w_alive_with = 0;
 
-  // Reusable string buffer for all NK lookup keys in this replication
-  std::string key_buf;
-  key_buf.reserve(static_cast<std::size_t>(1 + T_periods));
-
-  // Initialize consumers: fixed minimum utility thresholds W^i ~ U(0, 1) (R line 221: runif(I_cons))
-  std::vector<double> W_thresh(I_cons);
-  for (int i = 0; i < I_cons; ++i) {
-    W_thresh[i] = R::unif_rand();
-  }
-
-  // Deterministic modal traits cycling 0 .. F_chars - 1 (0-based mirror of R line 222: rep(seq_len(F_chars), length.out = I_cons))
-  std::vector<int> modal_chars(I_cons);
-  for (int i = 0; i < I_cons; ++i) {
-    modal_chars[i] = i % F_chars;
-  }
-
-  // Initialize F_chars incumbent firms (R line 225: lapply(seq_len(F_chars), function(j) init_firm(F_chars)))
-  std::vector<Firm> firms;
-  firms.reserve(static_cast<std::size_t>(
-      allow_entry ? (F_chars + T_periods * n_entrants) : F_chars
-  ));
   for (int j = 0; j < F_chars; ++j) {
-    firms.push_back(init_firm(F_chars, key_buf));
-  }
-
-  // Reusable per-period scratch buffers
-  std::vector<double> B(static_cast<std::size_t>(I_cons) * static_cast<std::size_t>(F_chars));
-  std::vector<int> alive_idx;
-  std::vector<int> surv_idx;
-  std::vector<double> u_row;
-  std::vector<int> sales;
-  std::vector<double> beta_sum;
-
-  // Main simulation loop over periods t = 0 .. T_periods - 1 (R line 239: for (t in seq_len(T_periods)))
-  for (int t = 0; t < T_periods; ++t) {
-    // --- Step 1: Consumer preference weights for period t (R line 241) ---
-    build_beta_matrix(modal_chars, beta_schedule[t], F_chars, B);
-
-    // Identify active firms (R lines 244-245)
-    alive_idx.clear();
-    const int n_total_firms = static_cast<int>(firms.size());
-    for (int idx = 0; idx < n_total_firms; ++idx) {
-      if (firms[idx].alive) {
-        alive_idx.push_back(idx);
-      }
-    }
-    // If all firms have exited, terminate early (remaining rows stay NA_REAL, R line 245)
-    if (alive_idx.empty()) {
-      break;
-    }
-
-    const int J_alive = static_cast<int>(alive_idx.size());
-
-    // --- Step 2: Market selection (R lines 247-260) ---
-    // Prepare per-firm sales tallies and buyer preference sums for period t
-    u_row.resize(J_alive);
-    sales.assign(J_alive, 0);
-    beta_sum.assign(static_cast<std::size_t>(J_alive) * static_cast<std::size_t>(F_chars), 0.0);
-
-    // Evaluate each consumer i = 0 .. I_cons - 1
-    for (int i = 0; i < I_cons; ++i) {
-      const double* b_row = &B[static_cast<std::size_t>(i) * static_cast<std::size_t>(F_chars)];
-
-      // Pass 1: compute utility U[i, k] = sum_f B[i, f] * w_k[f] for each active firm k
-      // and track exact row maximum (mirrors U_mat <- B %*% W_prod, R line 249).
-      // Floating-point caveat: scalar inner product may differ by ~1e-16 ULP from R's BLAS dgemm.
-      double row_max = -1.0; // Utilities are in [0, 1], so -1.0 is strictly below any valid utility
-      for (int k = 0; k < J_alive; ++k) {
-        const std::vector<double>& w_k = firms[alive_idx[k]].w;
-        double u_ik = 0.0;
-        for (int f = 0; f < F_chars; ++f) {
-          u_ik += b_row[f] * w_k[f];
-        }
-        u_row[k] = u_ik;
-        if (k == 0 || u_ik > row_max) {
-          row_max = u_ik;
-        }
-      }
-
-      // Pass 2: base R max.col(U_mat, ties.method = "random") parity (R line 251).
-      // Base R's src/appl/maxcol.c uses a relative tolerance of 1e-5 for random tie-breaking.
-      // Any firm k with |u_row[k] - row_max| <= 1e-5 * max(|row_max|, |u_row[k]|) is treated as
-      // tied for maximum; reservoir sampling via R::unif_rand() selects uniformly among all ties.
-      int chosen_k = 0;
-      int n_ties = 0;
-      const double abs_row_max = std::abs(row_max);
-      for (int k = 0; k < J_alive; ++k) {
-        const double tol = 1e-5 * std::max(abs_row_max, std::abs(u_row[k]));
-        if (std::abs(u_row[k] - row_max) <= tol) {
-          ++n_ties;
-          // First tied firm is taken deterministically; subsequent m-th tie replaces with prob 1/m
-          if (n_ties == 1 || (R::unif_rand() * static_cast<double>(n_ties) < 1.0)) {
-            chosen_k = k;
-          }
-        }
-      }
-
-      // Retrieve realized utility of chosen firm (R line 252: best_val <- U_mat[cbind(seq_len(I_cons), best_pos)])
-      const double best_val_i = u_row[chosen_k];
-
-      // Consumer buys iff realized utility meets or exceeds minimum threshold W_thresh[i] (R line 253)
-      if (best_val_i >= W_thresh[i]) {
-        // Increment unit sales for chosen active firm (R lines 256-260)
-        sales[chosen_k] += 1;
-        // Accumulate buyer's preference vector for Step 3 colMeans(B[cust_k, , drop = FALSE]) (R line 271)
-        double* b_acc = &beta_sum[static_cast<std::size_t>(chosen_k) * static_cast<std::size_t>(F_chars)];
-        for (int f = 0; f < F_chars; ++f) {
-          b_acc[f] += b_row[f];
-        }
-      }
-    }
-
-    // --- Step 3: Update resources, customer preferences, and bankruptcy (R lines 262-278) ---
-    int total_sales = 0;
-    int max_sales = 0;
-    for (int k = 0; k < J_alive; ++k) {
-      const int idx = alive_idx[k];
-      const int s_k = sales[k];
-      // Track total and leader sales across active firms for leader_share and Entry
-      total_sales += s_k;
-      if (s_k > max_sales) {
-        max_sales = s_k;
-      }
-      // Add current period sales to firm's cumulative resources (R line 266)
-      firms[idx].resources += s_k;
-
-      if (s_k > 0) {
-        // Reset consecutive zero-sales streak (R line 269)
-        firms[idx].zero_streak = 0;
-        // Update firm's last_beta to mean preference of this period's customers (R line 271)
-        // Floating-point caveat: double accumulation may differ by ~1e-16 ULP from R's 80-bit LDOUBLE colMeans.
-        const double* b_acc = &beta_sum[static_cast<std::size_t>(k) * static_cast<std::size_t>(F_chars)];
-        const double denom = static_cast<double>(s_k);
-        for (int f = 0; f < F_chars; ++f) {
-          firms[idx].last_beta[f] = b_acc[f] / denom;
-        }
+    const Firm& fm = firms[j];
+    const int recent_sum =
+        fm.recent_cust_sales[0] + fm.recent_cust_sales[1] + fm.recent_cust_sales[2];
+    if (fm.is_early_loser) {
+      ++n_losers;
+      if (!fm.alive) {
+        ++l_dead;
+      } else if (recent_sum == 0) {
+        ++l_alive_no;
       } else {
-        // Increment zero-sales streak; bankrupt firm upon reaching 3 consecutive zero-sales periods (R lines 273-276)
-        firms[idx].zero_streak += 1;
-        if (firms[idx].zero_streak >= 3) {
-          firms[idx].alive = false;
-        }
+        ++l_alive_with;
       }
-    }
-
-    // --- Record surviving firms & pre-innovation / pre-entry metrics (R lines 280-290) ---
-    surv_idx.clear();
-    for (int idx = 0; idx < n_total_firms; ++idx) {
-      if (firms[idx].alive) {
-        surv_idx.push_back(idx);
-      }
-    }
-    const int n_surv = static_cast<int>(surv_idx.size());
-    const R_xlen_t out_idx = row_offset + static_cast<R_xlen_t>(t);
-
-    if (n_surv > 0) {
-      // Accumulate modularity, resources, and component count across surviving firms (R lines 285-288)
-      double sum_mod = 0.0;
-      double sum_res = 0.0;
-      double sum_comp = 0.0;
-      for (int idx : surv_idx) {
-        sum_mod += calc_modularity(firms[idx], F_chars);
-        sum_res += static_cast<double>(firms[idx].resources);
-        sum_comp += static_cast<double>(firms[idx].N);
-      }
-      const double denom_surv = static_cast<double>(n_surv);
-      out.n_firms[out_idx] = denom_surv;
-      out.modularity[out_idx] = sum_mod / denom_surv;
-      out.resources[out_idx] = sum_res / denom_surv;
-      out.components[out_idx] = sum_comp / denom_surv;
-      // Market leader share (%): 100 * max(sales) / sum(sales), or 0.0 if n_surv > 0 && sum(sales) == 0 (R line 289)
-      out.leader_share[out_idx] = (total_sales > 0)
-          ? (100.0 * static_cast<double>(max_sales) / static_cast<double>(total_sales))
-          : 0.0;
-    }
-    // Note: if n_surv == 0, all metrics for period t remain at their initialized NA_REAL values (R lines 284-290).
-
-    // --- Step 4: Firm innovation step (R lines 292-308) ---
-    double att_sum = 0.0;
-    double pleio_sum = 0.0;
-    int arch_count = 0;
-
-    // Run innovation for each surviving firm in ascending firm index order (R lines 296-303)
-    for (int idx : surv_idx) {
-      const InnovateResult res = innovate_firm(firms[idx], F_chars, key_buf);
-      if (res.arch_success) {
-        att_sum += res.attempts;
-        pleio_sum += res.new_pleio;
-        arch_count += 1;
-      }
-    }
-
-    // Record period mean attempts & pleiotropy only if at least one Gear 2 innovation succeeded (R lines 305-308)
-    if (arch_count > 0) {
-      const double denom_arch = static_cast<double>(arch_count);
-      out.attempts[out_idx] = att_sum / denom_arch;
-      out.new_pleio[out_idx] = pleio_sum / denom_arch;
-    }
-
-    // --- Step 5: Entry via imperfect imitation (Experiment 2, R lines 310-318) ---
-    if (allow_entry && total_sales > 0 && n_entrants > 0) {
-      for (int e = 0; e < n_entrants; ++e) {
-        // Draw parent_pos proportional to sales[k] / total_sales via inverse-CDF on integer cumulative sales
-        // (R line 314: sample(seq_along(alive_idx), size = 1L, prob = probs)).
-        // RNG caveat: Base R's ProbSampleReplace sorts probabilities descending before inverse-CDF,
-        // so individual trajectories differ while the categorical distribution is identical.
-        const double target = R::unif_rand() * static_cast<double>(total_sales);
-        int cum_sales = 0;
-        int parent_pos = -1;
-        for (int k = 0; k < J_alive; ++k) {
-          // Skip zero-sales firms so they can never be chosen even when target == 0.0
-          if (sales[k] > 0) {
-            cum_sales += sales[k];
-            if (target < static_cast<double>(cum_sales)) {
-              parent_pos = k;
-              break;
-            }
-          }
-        }
-        // Fallback for theoretical unif_rand() == 1.0 boundary: pick last positive-sales firm
-        if (parent_pos < 0) {
-          for (int k = J_alive - 1; k >= 0; --k) {
-            if (sales[k] > 0) {
-              parent_pos = k;
-              break;
-            }
-          }
-        }
-        // Map active position back to firms vector index (R line 315)
-        const int parent_idx = alive_idx[parent_pos];
-        // CRITICAL C++ safety: construct entrant BEFORE push_back so vector reallocation cannot
-        // invalidate the const Firm& incumbent reference inside imitate_firm() (R line 316).
-        Firm entrant = imitate_firm(firms[parent_idx], F_chars, key_buf);
-        firms.push_back(std::move(entrant));
+    } else {
+      if (!fm.alive) {
+        ++w_dead;
+      } else if (recent_sum == 0) {
+        ++w_alive_no;
+      } else {
+        ++w_alive_with;
       }
     }
   }
+
+  out.n_early_losers[out_idx] = n_losers;
+  out.loser_dead[out_idx] = l_dead;
+  out.loser_alive_no_cust[out_idx] = l_alive_no;
+  out.loser_alive_with_cust[out_idx] = l_alive_with;
+  out.winner_dead[out_idx] = w_dead;
+  out.winner_alive_no_cust[out_idx] = w_alive_no;
+  out.winner_alive_with_cust[out_idx] = w_alive_with;
 }
 
 } // anonymous namespace
 
 // =============================================================================
-// Exported Rcpp Entry Point 1: run_simulation_cpp()
-// 1:1 mirror of R's run_simulation() for single-replication runs & verification.
-// Returns an 8-column DataFrame with T_periods rows:
-//   t (int), n_firms, modularity, resources, components, leader_share,
-//   attempts, new_pleio (all double, NA_REAL default).
+// Export 1: generate_worlds_cpp()
+// Generates n_worlds shared starting worlds for Common Random Numbers (CRN)
+// across Batches A, B, C, and D.
 // =============================================================================
 // [[Rcpp::export]]
-Rcpp::DataFrame run_simulation_cpp(
-    int T_periods = 30,
-    Rcpp::Nullable<Rcpp::NumericVector> beta_schedule = R_NilValue,
-    bool allow_entry = false,
-    int n_entrants = 3,
-    int F_chars = 7
+Rcpp::List generate_worlds_cpp(
+    int n_worlds,
+    int world_start = 1,
+    int F_chars = 7,
+    int I_cons = 70,
+    int K_inv = 70,
+    bool random_favourites = true,
+    std::string cohort_mode = "balanced_random"
 ) {
-  // Validate scalar parameters
-  if (T_periods <= 0) {
-    Rcpp::stop("T_periods must be > 0.");
+  if (n_worlds <= 0) {
+    Rcpp::stop("n_worlds must be > 0.");
   }
   if (F_chars < 2) {
     Rcpp::stop("F_chars must be >= 2.");
   }
-  if (n_entrants < 0) {
-    Rcpp::stop("n_entrants must be >= 0.");
+  if (I_cons <= 0) {
+    Rcpp::stop("I_cons must be > 0.");
+  }
+  if (K_inv <= 0) {
+    Rcpp::stop("K_inv must be > 0.");
+  }
+  if (cohort_mode != "balanced_random" && cohort_mode != "cyclic") {
+    Rcpp::stop("cohort_mode must be 'balanced_random' or 'cyclic'.");
   }
 
-  // Resolve beta_schedule: NULL or empty vector defaults to rep(0.5, T_periods);
-  // otherwise require length == T_periods. Keep sched_vec in function scope so
-  // sched_ptr = sched_vec.begin() remains valid across run_simulation_core().
-  std::vector<double> default_schedule;
-  Rcpp::NumericVector sched_vec;
-  const double* sched_ptr = nullptr;
-  if (beta_schedule.isNull()) {
-    default_schedule.assign(static_cast<std::size_t>(T_periods), 0.5);
-    sched_ptr = default_schedule.data();
-  } else {
-    sched_vec = Rcpp::NumericVector(beta_schedule.get());
-    if (sched_vec.size() == 0) {
-      default_schedule.assign(static_cast<std::size_t>(T_periods), 0.5);
-      sched_ptr = default_schedule.data();
-    } else {
-      if (sched_vec.size() != T_periods) {
-        Rcpp::stop("beta_schedule length must equal T_periods.");
+  const int F_total = 2 * F_chars;
+  const double inv_F = 1.0 / static_cast<double>(F_chars);
+  const double span_focus = 1.0 - inv_F;
+  const bool balanced_random = (cohort_mode == "balanced_random");
+
+  Rcpp::IntegerVector world_id(n_worlds);
+  Rcpp::NumericVector beta(n_worlds);
+  Rcpp::NumericVector alpha(n_worlds);
+  Rcpp::NumericVector p(n_worlds);
+
+  Rcpp::NumericMatrix cust_thresh(I_cons, n_worlds);
+  Rcpp::IntegerMatrix cust_fav(I_cons, n_worlds);
+  Rcpp::NumericMatrix inv_thresh(K_inv, n_worlds);
+  Rcpp::IntegerMatrix inv_fav(K_inv, n_worlds);
+  Rcpp::IntegerMatrix inv_entry_period(K_inv, n_worlds);
+  Rcpp::IntegerMatrix firm_x0(F_chars, n_worlds);
+
+  const R_xlen_t u0_len =
+      static_cast<R_xlen_t>(n_worlds) *
+      static_cast<R_xlen_t>(F_chars) *
+      static_cast<R_xlen_t>(F_total);
+  Rcpp::NumericVector firm_u0(u0_len);
+
+  std::vector<int> cohort_buf(K_inv);
+
+  for (int w = 0; w < n_worlds; ++w) {
+    if ((w & 63) == 0) {
+      Rcpp::checkUserInterrupt();
+    }
+
+    world_id[w] = world_start + w;
+    beta[w] = inv_F + span_focus * R::unif_rand();
+    alpha[w] = inv_F + span_focus * R::unif_rand();
+    p[w] = 2.0 * R::unif_rand();
+
+    // Customers: thresholds ~ U(0, 1) and favourite feature in 0..F_chars-1
+    for (int i = 0; i < I_cons; ++i) {
+      cust_thresh(i, w) = R::unif_rand();
+      cust_fav(i, w) = random_favourites ? draw_uniform_int(F_chars) : (i % F_chars);
+    }
+
+    // Investors: thresholds ~ U(0, 1), favourite feature in 0..F_chars-1, staggered cohorts in {1, 2, 3}
+    for (int k = 0; k < K_inv; ++k) {
+      inv_thresh(k, w) = R::unif_rand();
+      inv_fav(k, w) = random_favourites ? draw_uniform_int(F_chars) : (k % F_chars);
+      cohort_buf[k] = (k % 3) + 1;
+    }
+    if (balanced_random) {
+      for (int k = K_inv - 1; k > 0; --k) {
+        const int swap_idx = draw_uniform_int(k + 1);
+        std::swap(cohort_buf[k], cohort_buf[swap_idx]);
       }
-      sched_ptr = sched_vec.begin();
+    }
+    for (int k = 0; k < K_inv; ++k) {
+      inv_entry_period(k, w) = cohort_buf[k];
+    }
+
+    // Initial firm 1-bit states and 2*F_chars initial feature performances
+    // Indexed in firm_u0 as ((w * F_chars + j) * (2 * F_chars) + r)
+    for (int j = 0; j < F_chars; ++j) {
+      firm_x0(j, w) = static_cast<int>(draw_binary_bit());
+      const R_xlen_t u0_base =
+          (static_cast<R_xlen_t>(w) * static_cast<R_xlen_t>(F_chars) + static_cast<R_xlen_t>(j)) *
+          static_cast<R_xlen_t>(F_total);
+      for (int r = 0; r < F_total; ++r) {
+        firm_u0[u0_base + r] = R::unif_rand();
+      }
     }
   }
 
-  // Pre-allocate output columns (all numeric metrics default to NA_REAL, R lines 228-237)
-  Rcpp::IntegerVector col_t(T_periods);
-  Rcpp::NumericVector col_n_firms(T_periods, NA_REAL);
-  Rcpp::NumericVector col_modularity(T_periods, NA_REAL);
-  Rcpp::NumericVector col_resources(T_periods, NA_REAL);
-  Rcpp::NumericVector col_components(T_periods, NA_REAL);
-  Rcpp::NumericVector col_leader_share(T_periods, NA_REAL);
-  Rcpp::NumericVector col_attempts(T_periods, NA_REAL);
-  Rcpp::NumericVector col_new_pleio(T_periods, NA_REAL);
-
-  // Fill 1-based period column t = 1 .. T_periods (R line 229)
-  for (int t = 0; t < T_periods; ++t) {
-    col_t[t] = t + 1;
-  }
-
-  // Bind raw pointers to pre-allocated output columns
-  OutputBuffers out{
-      col_n_firms.begin(),
-      col_modularity.begin(),
-      col_resources.begin(),
-      col_components.begin(),
-      col_leader_share.begin(),
-      col_attempts.begin(),
-      col_new_pleio.begin()
-  };
-
-  // Run single replication writing into row_offset = 0
-  run_simulation_core(T_periods, sched_ptr, allow_entry, n_entrants, F_chars, 0, out);
-
-  // Return DataFrame with exact column names and order matching R/co_evolution_replication.R lines 228-237
-  return Rcpp::DataFrame::create(
-      Rcpp::Named("t") = col_t,
-      Rcpp::Named("n_firms") = col_n_firms,
-      Rcpp::Named("modularity") = col_modularity,
-      Rcpp::Named("resources") = col_resources,
-      Rcpp::Named("components") = col_components,
-      Rcpp::Named("leader_share") = col_leader_share,
-      Rcpp::Named("attempts") = col_attempts,
-      Rcpp::Named("new_pleio") = col_new_pleio
+  return Rcpp::List::create(
+      Rcpp::Named("world_id") = world_id,
+      Rcpp::Named("beta") = beta,
+      Rcpp::Named("alpha") = alpha,
+      Rcpp::Named("p") = p,
+      Rcpp::Named("cust_thresh") = cust_thresh,
+      Rcpp::Named("cust_fav") = cust_fav,
+      Rcpp::Named("inv_thresh") = inv_thresh,
+      Rcpp::Named("inv_fav") = inv_fav,
+      Rcpp::Named("inv_entry_period") = inv_entry_period,
+      Rcpp::Named("firm_x0") = firm_x0,
+      Rcpp::Named("firm_u0") = firm_u0,
+      Rcpp::Named("n_worlds") = n_worlds,
+      Rcpp::Named("F_chars") = F_chars,
+      Rcpp::Named("I_cons") = I_cons,
+      Rcpp::Named("K_inv") = K_inv
   );
 }
 
 // =============================================================================
-// Exported Rcpp Entry Point 2: run_simulation_batch_cpp()
-// Batched-replication runner for {targets} + crew dynamic chunks.
-// Runs n_reps independent replications labeled rep_start .. rep_start + n_reps - 1
-// in a single C++ call, checking Rcpp::checkUserInterrupt() periodically.
-// Returns a 9-column DataFrame with n_reps * T_periods rows:
-//   rep (int), t (int), n_firms, modularity, resources, components,
-//   leader_share, attempts, new_pleio (all double, NA_REAL default).
+// Export 2: run_batch_ext_cpp()
+// Runs extended Experiment 1 batch ("A", "B", "C", or "D") on shared starting
+// worlds and returns the locked 30-column DataFrame.
 // =============================================================================
 // [[Rcpp::export]]
-Rcpp::DataFrame run_simulation_batch_cpp(
-    int n_reps,
-    int rep_start,
-    int T_periods,
-    Rcpp::NumericVector beta_schedule,
-    bool allow_entry = false,
-    int n_entrants = 3,
-    int F_chars = 7
+Rcpp::DataFrame run_batch_ext_cpp(
+    Rcpp::List worlds,
+    std::string batch_mode,
+    int T_periods = 120,
+    Rcpp::IntegerVector record_periods = Rcpp::IntegerVector::create(15, 30, 60, 120),
+    int commitment_periods = 3,
+    bool reset_lock_on_exit = true,
+    std::string prior_omega_mode = "pay_weighted",
+    Rcpp::Nullable<Rcpp::NumericVector> override_beta = R_NilValue,
+    Rcpp::Nullable<Rcpp::NumericVector> override_alpha = R_NilValue,
+    Rcpp::Nullable<Rcpp::NumericVector> override_p = R_NilValue
 ) {
-  // Validate batch and simulation parameters
-  if (n_reps <= 0) {
-    Rcpp::stop("n_reps must be > 0.");
+  // --- Validate scalar & mode arguments ---
+  if (batch_mode != "A" && batch_mode != "B" && batch_mode != "C" && batch_mode != "D") {
+    Rcpp::stop("batch_mode must be one of 'A', 'B', 'C', or 'D'.");
   }
   if (T_periods <= 0) {
     Rcpp::stop("T_periods must be > 0.");
   }
-  if (F_chars < 2) {
-    Rcpp::stop("F_chars must be >= 2.");
+  if (commitment_periods < 1) {
+    Rcpp::stop("commitment_periods must be >= 1.");
   }
-  if (n_entrants < 0) {
-    Rcpp::stop("n_entrants must be >= 0.");
-  }
-  if (beta_schedule.size() != T_periods) {
-    Rcpp::stop("beta_schedule length must equal T_periods.");
+  if (prior_omega_mode != "pay_weighted" && prior_omega_mode != "uniform_active") {
+    Rcpp::stop("prior_omega_mode must be 'pay_weighted' or 'uniform_active'.");
   }
 
-  // Total number of output rows across the batch (use R_xlen_t to avoid 32-bit overflow)
-  const R_xlen_t total_rows =
-      static_cast<R_xlen_t>(n_reps) * static_cast<R_xlen_t>(T_periods);
+  const int n_rec = static_cast<int>(record_periods.size());
+  if (n_rec <= 0) {
+    Rcpp::stop("record_periods must have length >= 1.");
+  }
+  std::vector<int> rec_vec(n_rec);
+  for (int m = 0; m < n_rec; ++m) {
+    const int rp = record_periods[m];
+    if (rp == NA_INTEGER || rp < 1 || rp > T_periods) {
+      Rcpp::stop("All record_periods must be integers in [1, T_periods].");
+    }
+    if (m > 0 && rp <= rec_vec[m - 1]) {
+      Rcpp::stop("record_periods must be strictly increasing.");
+    }
+    rec_vec[m] = rp;
+  }
 
-  // Pre-allocate all 9 output columns once for the entire batch
-  Rcpp::IntegerVector col_rep(total_rows);
-  Rcpp::IntegerVector col_t(total_rows);
-  Rcpp::NumericVector col_n_firms(total_rows, NA_REAL);
-  Rcpp::NumericVector col_modularity(total_rows, NA_REAL);
-  Rcpp::NumericVector col_resources(total_rows, NA_REAL);
-  Rcpp::NumericVector col_components(total_rows, NA_REAL);
-  Rcpp::NumericVector col_leader_share(total_rows, NA_REAL);
-  Rcpp::NumericVector col_attempts(total_rows, NA_REAL);
-  Rcpp::NumericVector col_new_pleio(total_rows, NA_REAL);
+  // --- Unpack and validate shared worlds list ---
+  const int n_worlds = Rcpp::as<int>(worlds["n_worlds"]);
+  const int F_chars = Rcpp::as<int>(worlds["F_chars"]);
+  const int I_cons = Rcpp::as<int>(worlds["I_cons"]);
+  const int K_inv = Rcpp::as<int>(worlds["K_inv"]);
 
-  // Bind raw pointers to pre-allocated metric columns
-  OutputBuffers out{
-      col_n_firms.begin(),
-      col_modularity.begin(),
-      col_resources.begin(),
-      col_components.begin(),
-      col_leader_share.begin(),
-      col_attempts.begin(),
-      col_new_pleio.begin()
+  if (n_worlds <= 0 || F_chars < 2 || I_cons <= 0 || K_inv <= 0) {
+    Rcpp::stop("Invalid dimensions in worlds object.");
+  }
+
+  const int F_total = 2 * F_chars;
+
+  Rcpp::IntegerVector w_world_id = worlds["world_id"];
+  Rcpp::NumericVector w_beta = worlds["beta"];
+  Rcpp::NumericVector w_alpha = worlds["alpha"];
+  Rcpp::NumericVector w_p = worlds["p"];
+  Rcpp::NumericMatrix w_cust_thresh = worlds["cust_thresh"];
+  Rcpp::IntegerMatrix w_cust_fav = worlds["cust_fav"];
+  Rcpp::NumericMatrix w_inv_thresh = worlds["inv_thresh"];
+  Rcpp::IntegerMatrix w_inv_fav = worlds["inv_fav"];
+  Rcpp::IntegerMatrix w_inv_entry_period = worlds["inv_entry_period"];
+  Rcpp::IntegerMatrix w_firm_x0 = worlds["firm_x0"];
+  Rcpp::NumericVector w_firm_u0 = worlds["firm_u0"];
+
+  const R_xlen_t expected_u0_len =
+      static_cast<R_xlen_t>(n_worlds) *
+      static_cast<R_xlen_t>(F_chars) *
+      static_cast<R_xlen_t>(F_total);
+
+  if (w_world_id.size() != n_worlds || w_beta.size() != n_worlds ||
+      w_alpha.size() != n_worlds || w_p.size() != n_worlds ||
+      w_cust_thresh.nrow() != I_cons || w_cust_thresh.ncol() != n_worlds ||
+      w_cust_fav.nrow() != I_cons || w_cust_fav.ncol() != n_worlds ||
+      w_inv_thresh.nrow() != K_inv || w_inv_thresh.ncol() != n_worlds ||
+      w_inv_fav.nrow() != K_inv || w_inv_fav.ncol() != n_worlds ||
+      w_inv_entry_period.nrow() != K_inv || w_inv_entry_period.ncol() != n_worlds ||
+      w_firm_x0.nrow() != F_chars || w_firm_x0.ncol() != n_worlds ||
+      w_firm_u0.size() != expected_u0_len) {
+    Rcpp::stop("Dimension mismatch in worlds list elements.");
+  }
+
+  // --- Resolve optional scalar or per-world overrides ---
+  auto resolve_override = [&](Rcpp::Nullable<Rcpp::NumericVector> ov,
+                              const Rcpp::NumericVector& base_vec,
+                              const char* name) -> std::vector<double> {
+    std::vector<double> res(n_worlds);
+    if (ov.isNull()) {
+      for (int w = 0; w < n_worlds; ++w) {
+        res[w] = base_vec[w];
+      }
+    } else {
+      Rcpp::NumericVector v(ov.get());
+      if (v.size() == 1) {
+        std::fill(res.begin(), res.end(), v[0]);
+      } else if (v.size() == n_worlds) {
+        for (int w = 0; w < n_worlds; ++w) {
+          res[w] = v[w];
+        }
+      } else {
+        Rcpp::stop(std::string(name) + " must have length 1 or n_worlds.");
+      }
+    }
+    return res;
   };
 
-  // Pointer to period-level beta schedule
-  const double* sched_ptr = beta_schedule.begin();
-  int* rep_ptr = col_rep.begin();
-  int* t_ptr = col_t.begin();
+  const std::vector<double> eff_beta = resolve_override(override_beta, w_beta, "override_beta");
+  const std::vector<double> eff_alpha = resolve_override(override_alpha, w_alpha, "override_alpha");
+  const std::vector<double> eff_p = resolve_override(override_p, w_p, "override_p");
 
-  // Execute n_reps replications sequentially in C++
-  for (int r = 0; r < n_reps; ++r) {
-    // Allow responsive cancellation from R every 64 replications
-    if ((r & 63) == 0) {
+  // --- Resolve batch-mode structural flags ---
+  const bool has_investors = (batch_mode == "C" || batch_mode == "D");
+  const bool cust_gets_p = (batch_mode == "B");
+  const int eff_commitment = (batch_mode == "D") ? 1 : commitment_periods;
+  const bool pay_weighted_prior = (prior_omega_mode == "pay_weighted");
+
+  // --- Pre-allocate all 30 output columns ---
+  const R_xlen_t total_rows =
+      static_cast<R_xlen_t>(n_worlds) * static_cast<R_xlen_t>(n_rec);
+  if (total_rows > static_cast<R_xlen_t>(std::numeric_limits<int>::max())) {
+    Rcpp::stop("Total output rows exceed 32-bit integer row.names limit.");
+  }
+
+  Rcpp::IntegerVector col_world_id(total_rows, 0);
+  Rcpp::IntegerVector col_t(total_rows, 0);
+  Rcpp::NumericVector col_beta(total_rows, NA_REAL);
+  Rcpp::NumericVector col_alpha(total_rows, NA_REAL);
+  Rcpp::NumericVector col_p(total_rows, NA_REAL);
+  Rcpp::NumericVector col_n_firms(total_rows, NA_REAL);
+  Rcpp::IntegerVector col_total_sales(total_rows, 0);
+  Rcpp::IntegerVector col_total_backers(total_rows, 0);
+  Rcpp::NumericVector col_mod_cust(total_rows, NA_REAL);
+  Rcpp::NumericVector col_mod_inv(total_rows, NA_REAL);
+  Rcpp::NumericVector col_mod_whole(total_rows, NA_REAL);
+  Rcpp::NumericVector col_cash(total_rows, NA_REAL);
+  Rcpp::NumericVector col_components(total_rows, NA_REAL);
+  Rcpp::NumericVector col_mod_cust_sw(total_rows, NA_REAL);
+  Rcpp::NumericVector col_mod_whole_sw(total_rows, NA_REAL);
+  Rcpp::NumericVector col_cash_sw(total_rows, NA_REAL);
+  Rcpp::NumericVector col_components_sw(total_rows, NA_REAL);
+  Rcpp::IntegerVector col_n_arch_success(total_rows, 0);
+  Rcpp::NumericVector col_tries_uncensored(total_rows, NA_REAL);
+  Rcpp::NumericVector col_tries_within_period(total_rows, NA_REAL);
+  Rcpp::NumericVector col_new_pleio_cust(total_rows, NA_REAL);
+  Rcpp::NumericVector col_new_pleio_whole(total_rows, NA_REAL);
+  Rcpp::NumericVector col_spillover(total_rows, NA_REAL);
+  Rcpp::IntegerVector col_n_early_losers(total_rows, 0);
+  Rcpp::IntegerVector col_loser_dead(total_rows, 0);
+  Rcpp::IntegerVector col_loser_alive_no_cust(total_rows, 0);
+  Rcpp::IntegerVector col_loser_alive_with_cust(total_rows, 0);
+  Rcpp::IntegerVector col_winner_dead(total_rows, 0);
+  Rcpp::IntegerVector col_winner_alive_no_cust(total_rows, 0);
+  Rcpp::IntegerVector col_winner_alive_with_cust(total_rows, 0);
+
+  ExtOutputBuffers out{
+      col_world_id.begin(),
+      col_t.begin(),
+      col_beta.begin(),
+      col_alpha.begin(),
+      col_p.begin(),
+      col_n_firms.begin(),
+      col_total_sales.begin(),
+      col_total_backers.begin(),
+      col_mod_cust.begin(),
+      col_mod_inv.begin(),
+      col_mod_whole.begin(),
+      col_cash.begin(),
+      col_components.begin(),
+      col_mod_cust_sw.begin(),
+      col_mod_whole_sw.begin(),
+      col_cash_sw.begin(),
+      col_components_sw.begin(),
+      col_n_arch_success.begin(),
+      col_tries_uncensored.begin(),
+      col_tries_within_period.begin(),
+      col_new_pleio_cust.begin(),
+      col_new_pleio_whole.begin(),
+      col_spillover.begin(),
+      col_n_early_losers.begin(),
+      col_loser_dead.begin(),
+      col_loser_alive_no_cust.begin(),
+      col_loser_alive_with_cust.begin(),
+      col_winner_dead.begin(),
+      col_winner_alive_no_cust.begin(),
+      col_winner_alive_with_cust.begin()
+  };
+
+  // Precomputed log constants for modularity
+  const double log_F = std::log(static_cast<double>(F_chars));
+  const double log_2F = std::log(static_cast<double>(F_total));
+
+  // Reusable scratch buffers across worlds
+  std::string key_buf;
+  key_buf.reserve(static_cast<std::size_t>(1 + T_periods));
+
+  std::vector<double> B_mat(static_cast<std::size_t>(I_cons) * static_cast<std::size_t>(F_chars));
+  std::vector<double> A_mat(
+      has_investors ? (static_cast<std::size_t>(K_inv) * static_cast<std::size_t>(F_chars)) : 0
+  );
+  std::vector<int> backed_firm(K_inv, -1);
+  std::vector<int> lock_remaining(K_inv, 0);
+
+  std::vector<int> alive_idx;
+  alive_idx.reserve(F_chars);
+  std::vector<int> surv_idx;
+  surv_idx.reserve(F_chars);
+  std::vector<double> score_row(F_chars);
+
+  std::vector<int> sales(F_chars, 0);
+  std::vector<int> backers(F_chars, 0);
+  std::vector<double> beta_sum(static_cast<std::size_t>(F_chars) * static_cast<std::size_t>(F_chars));
+  std::vector<double> alpha_sum(static_cast<std::size_t>(F_chars) * static_cast<std::size_t>(F_chars));
+
+  // Scratch buffers for innovate_firm_ext()
+  std::vector<int> top_r;
+  top_r.reserve(F_total);
+  std::vector<int> new_col(F_total);
+  std::vector<int> affected;
+  affected.reserve(F_total);
+  std::vector<double> u_new(F_total);
+
+  std::vector<Firm> firms(F_chars);
+
+  // --- Main loop over worlds w = 0 .. n_worlds - 1 ---
+  for (int w = 0; w < n_worlds; ++w) {
+    if ((w & 63) == 0) {
       Rcpp::checkUserInterrupt();
     }
 
-    // Compute starting row index and 1-based replication ID
-    const R_xlen_t row_offset =
-        static_cast<R_xlen_t>(r) * static_cast<R_xlen_t>(T_periods);
-    const int rep_id = rep_start + r;
+    const int wid = w_world_id[w];
+    const double beta_w = eff_beta[w];
+    const double alpha_w = eff_alpha[w];
+    const double p_w = eff_p[w];
 
-    // Populate rep and t columns for this replication slice
-    for (int t = 0; t < T_periods; ++t) {
-      rep_ptr[row_offset + static_cast<R_xlen_t>(t)] = rep_id;
-      t_ptr[row_offset + static_cast<R_xlen_t>(t)] = t + 1;
+    const double cust_pay = cust_gets_p ? (1.0 + p_w) : 1.0;
+    const double inv_pay = has_investors ? p_w : 0.0;
+
+    // Populate metadata columns for all n_rec rows of world w
+    const R_xlen_t row_offset = static_cast<R_xlen_t>(w) * static_cast<R_xlen_t>(n_rec);
+    for (int m = 0; m < n_rec; ++m) {
+      const R_xlen_t idx = row_offset + static_cast<R_xlen_t>(m);
+      out.world_id[idx] = wid;
+      out.t[idx] = rec_vec[m];
+      out.beta[idx] = beta_w;
+      out.alpha[idx] = alpha_w;
+      out.p[idx] = p_w;
     }
 
-    // Run replication r writing directly into [row_offset, row_offset + T_periods)
-    run_simulation_core(T_periods, sched_ptr, allow_entry, n_entrants, F_chars, row_offset, out);
+    // Build initial steering prior vector (length 2*F_chars)
+    std::vector<double> prior_omega(F_total, 0.0);
+    if (pay_weighted_prior) {
+      const double total_pay = cust_pay + inv_pay;
+      const double w_c = cust_pay / (static_cast<double>(F_chars) * total_pay);
+      const double w_i = inv_pay / (static_cast<double>(F_chars) * total_pay);
+      for (int f = 0; f < F_chars; ++f) {
+        prior_omega[f] = w_c;
+        prior_omega[F_chars + f] = w_i;
+      }
+    } else {
+      // "uniform_active": uniform over active paid blocks
+      if (has_investors && inv_pay > 1e-12) {
+        const double w_all = 1.0 / static_cast<double>(F_total);
+        std::fill(prior_omega.begin(), prior_omega.end(), w_all);
+      } else {
+        const double w_c = 1.0 / static_cast<double>(F_chars);
+        for (int f = 0; f < F_chars; ++f) {
+          prior_omega[f] = w_c;
+        }
+      }
+    }
+
+    // Build constant-across-periods preference matrices for world w
+    const double* cust_thresh_col = &w_cust_thresh(0, w);
+    const int* cust_fav_col = &w_cust_fav(0, w);
+    build_pref_matrix(cust_fav_col, I_cons, beta_w, F_chars, B_mat);
+
+    const double* inv_thresh_col = &w_inv_thresh(0, w);
+    const int* inv_fav_col = &w_inv_fav(0, w);
+    const int* inv_entry_col = &w_inv_entry_period(0, w);
+    if (has_investors) {
+      build_pref_matrix(inv_fav_col, K_inv, alpha_w, F_chars, A_mat);
+      std::fill(backed_firm.begin(), backed_firm.end(), -1);
+      std::fill(lock_remaining.begin(), lock_remaining.end(), 0);
+    }
+
+    // Initialize J = F_chars firms from world w's shared initial states
+    for (int j = 0; j < F_chars; ++j) {
+      Firm& fm = firms[j];
+      fm.N = 1;
+      const std::uint8_t x0_bit = static_cast<std::uint8_t>(w_firm_x0(j, w) ? 1 : 0);
+      fm.x.assign(1, x0_bit);
+      fm.poly_idx.assign(F_total, std::vector<int>{0});
+      fm.pleio_cust.assign(1, F_chars);
+      fm.pleio_inv.assign(1, F_chars);
+      fm.tables.clear();
+      fm.tables.resize(F_total);
+      fm.u.resize(F_total);
+
+      const std::string init_key(1, static_cast<char>('0' + x0_bit));
+      const R_xlen_t u0_base =
+          (static_cast<R_xlen_t>(w) * static_cast<R_xlen_t>(F_chars) + static_cast<R_xlen_t>(j)) *
+          static_cast<R_xlen_t>(F_total);
+      for (int r = 0; r < F_total; ++r) {
+        const double val = w_firm_u0[u0_base + r];
+        fm.u[r] = val;
+        fm.tables[r].emplace(init_key, val);
+      }
+
+      fm.cash = 0.0;
+      fm.no_income_streak = 0;
+      fm.alive = true;
+      fm.last_omega = prior_omega;
+      fm.attempts_cur = 0;
+      fm.is_early_loser = false;
+      fm.recent_cust_sales[0] = 0;
+      fm.recent_cust_sales[1] = 0;
+      fm.recent_cust_sales[2] = 0;
+    }
+
+    WindowAccum win;
+    int rec_idx = 0;
+
+    // --- Period loop t = 1 .. T_periods ---
+    for (int t = 1; t <= T_periods; ++t) {
+      alive_idx.clear();
+      for (int j = 0; j < F_chars; ++j) {
+        if (firms[j].alive) {
+          alive_idx.push_back(j);
+        }
+      }
+
+      // Total extinction: record extinction state at all remaining record_periods and exit loop
+      if (alive_idx.empty()) {
+        while (rec_idx < n_rec) {
+          const R_xlen_t out_idx = row_offset + static_cast<R_xlen_t>(rec_idx);
+          out.n_firms[out_idx] = 0.0;
+          out.total_sales[out_idx] = 0;
+          out.total_backers[out_idx] = 0;
+          write_fate_counts(firms, F_chars, out, out_idx);
+          win.flush_to(out, out_idx);
+          win.reset();
+          ++rec_idx;
+        }
+        break;
+      }
+
+      const int J_alive = static_cast<int>(alive_idx.size());
+
+      // Reset per-period tallies
+      std::fill(sales.begin(), sales.end(), 0);
+      std::fill(backers.begin(), backers.end(), 0);
+      std::fill(beta_sum.begin(), beta_sum.end(), 0.0);
+      if (has_investors) {
+        std::fill(alpha_sum.begin(), alpha_sum.end(), 0.0);
+      }
+
+      // --- Step 1: Investors choose (Batches C and D only) ---
+      if (has_investors) {
+        for (int k = 0; k < K_inv; ++k) {
+          const int act_t = (eff_commitment >= 3) ? inv_entry_col[k] : 1;
+          if (t < act_t) {
+            continue;
+          }
+
+          const double* a_row =
+              &A_mat[static_cast<std::size_t>(k) * static_cast<std::size_t>(F_chars)];
+
+          const int cur_firm = backed_firm[k];
+          const bool is_locked =
+              (lock_remaining[k] > 0) &&
+              (!reset_lock_on_exit || (cur_firm >= 0 && firms[cur_firm].alive));
+
+          if (is_locked) {
+            lock_remaining[k] -= 1;
+            if (cur_firm >= 0 && firms[cur_firm].alive) {
+              backers[cur_firm] += 1;
+              double* a_acc =
+                  &alpha_sum[static_cast<std::size_t>(cur_firm) * static_cast<std::size_t>(F_chars)];
+              for (int g = 0; g < F_chars; ++g) {
+                a_acc[g] += a_row[g];
+              }
+            }
+          } else {
+            double row_max = -1.0;
+            for (int pos = 0; pos < J_alive; ++pos) {
+              const std::vector<double>& u_j = firms[alive_idx[pos]].u;
+              double v_kj = 0.0;
+              for (int g = 0; g < F_chars; ++g) {
+                v_kj += a_row[g] * u_j[F_chars + g];
+              }
+              score_row[pos] = v_kj;
+              if (pos == 0 || v_kj > row_max) {
+                row_max = v_kj;
+              }
+            }
+
+            const int chosen_pos = choose_best_firm_maxcol(score_row.data(), J_alive, row_max);
+            const double best_val = score_row[chosen_pos];
+
+            if (best_val >= inv_thresh_col[k]) {
+              const int chosen_j = alive_idx[chosen_pos];
+              backed_firm[k] = chosen_j;
+              lock_remaining[k] = std::max(0, eff_commitment - 1);
+              backers[chosen_j] += 1;
+              double* a_acc =
+                  &alpha_sum[static_cast<std::size_t>(chosen_j) * static_cast<std::size_t>(F_chars)];
+              for (int g = 0; g < F_chars; ++g) {
+                a_acc[g] += a_row[g];
+              }
+            } else {
+              backed_firm[k] = -1;
+              lock_remaining[k] = 0;
+            }
+          }
+        }
+      }
+
+      // --- Step 2: Customers choose ---
+      for (int i = 0; i < I_cons; ++i) {
+        const double* b_row =
+            &B_mat[static_cast<std::size_t>(i) * static_cast<std::size_t>(F_chars)];
+
+        double row_max = -1.0;
+        for (int pos = 0; pos < J_alive; ++pos) {
+          const std::vector<double>& u_j = firms[alive_idx[pos]].u;
+          double w_ij = 0.0;
+          for (int f = 0; f < F_chars; ++f) {
+            w_ij += b_row[f] * u_j[f];
+          }
+          score_row[pos] = w_ij;
+          if (pos == 0 || w_ij > row_max) {
+            row_max = w_ij;
+          }
+        }
+
+        const int chosen_pos = choose_best_firm_maxcol(score_row.data(), J_alive, row_max);
+        const double best_val = score_row[chosen_pos];
+
+        if (best_val >= cust_thresh_col[i]) {
+          const int chosen_j = alive_idx[chosen_pos];
+          sales[chosen_j] += 1;
+          double* b_acc =
+              &beta_sum[static_cast<std::size_t>(chosen_j) * static_cast<std::size_t>(F_chars)];
+          for (int f = 0; f < F_chars; ++f) {
+            b_acc[f] += b_row[f];
+          }
+        }
+      }
+
+      // Record period-1 early losers and update 3-period rolling customer sales buffer
+      if (t == 1) {
+        for (int j = 0; j < F_chars; ++j) {
+          firms[j].is_early_loser = (sales[j] == 0);
+        }
+      }
+      const int ring_slot = (t - 1) % 3;
+      for (int j : alive_idx) {
+        firms[j].recent_cust_sales[ring_slot] = sales[j];
+      }
+
+      // --- Steps 3 & 4: Money arrives, steering vector updates, and bankruptcy ---
+      for (int j : alive_idx) {
+        Firm& fm = firms[j];
+        const double r_cust = cust_pay * static_cast<double>(sales[j]);
+        const double r_inv = has_investors ? (inv_pay * static_cast<double>(backers[j])) : 0.0;
+        const double Y_j = r_cust + r_inv;
+        fm.cash += Y_j;
+
+        if (Y_j > 1e-12) {
+          fm.no_income_streak = 0;
+          const double* b_acc =
+              &beta_sum[static_cast<std::size_t>(j) * static_cast<std::size_t>(F_chars)];
+          for (int f = 0; f < F_chars; ++f) {
+            fm.last_omega[f] = (cust_pay * b_acc[f]) / Y_j;
+          }
+          if (has_investors) {
+            const double* a_acc =
+                &alpha_sum[static_cast<std::size_t>(j) * static_cast<std::size_t>(F_chars)];
+            for (int g = 0; g < F_chars; ++g) {
+              fm.last_omega[F_chars + g] = (inv_pay * a_acc[g]) / Y_j;
+            }
+          } else {
+            for (int g = 0; g < F_chars; ++g) {
+              fm.last_omega[F_chars + g] = 0.0;
+            }
+          }
+        } else {
+          fm.no_income_streak += 1;
+          if (fm.no_income_streak >= 3) {
+            fm.alive = false;
+          }
+          // last_omega persists unchanged across zero-income periods.
+        }
+      }
+
+      // Collect surviving firms after Step 4 bankruptcy
+      surv_idx.clear();
+      for (int j = 0; j < F_chars; ++j) {
+        if (firms[j].alive) {
+          surv_idx.push_back(j);
+        }
+      }
+
+      // --- Pre-Innovation State Snapshot (if t is in record_periods) ---
+      const bool is_record_t = (rec_idx < n_rec && t == rec_vec[rec_idx]);
+      if (is_record_t) {
+        const R_xlen_t out_idx = row_offset + static_cast<R_xlen_t>(rec_idx);
+        const int n_surv = static_cast<int>(surv_idx.size());
+
+        out.n_firms[out_idx] = static_cast<double>(n_surv);
+        write_fate_counts(firms, F_chars, out, out_idx);
+
+        if (n_surv > 0) {
+          int sum_surv_sales = 0;
+          int sum_surv_backers = 0;
+          double sum_mc = 0.0;
+          double sum_mi = 0.0;
+          double sum_mw = 0.0;
+          double sum_cash = 0.0;
+          double sum_comp = 0.0;
+
+          double sw_mc = 0.0;
+          double sw_mw = 0.0;
+          double sw_cash = 0.0;
+          double sw_comp = 0.0;
+
+          for (int j : surv_idx) {
+            const Firm& fm = firms[j];
+            const double mc = calc_mod_cust(fm, log_F);
+            const double mi = calc_mod_inv(fm, log_F);
+            const double mw = calc_mod_whole(fm, log_2F);
+            const double c_val = fm.cash;
+            const double n_val = static_cast<double>(fm.N);
+
+            sum_mc += mc;
+            sum_mi += mi;
+            sum_mw += mw;
+            sum_cash += c_val;
+            sum_comp += n_val;
+
+            const int s_j = sales[j];
+            sum_surv_sales += s_j;
+            sum_surv_backers += backers[j];
+
+            if (s_j > 0) {
+              const double wt = static_cast<double>(s_j);
+              sw_mc += wt * mc;
+              sw_mw += wt * mw;
+              sw_cash += wt * c_val;
+              sw_comp += wt * n_val;
+            }
+          }
+
+          const double denom_surv = static_cast<double>(n_surv);
+          out.total_sales[out_idx] = sum_surv_sales;
+          out.total_backers[out_idx] = sum_surv_backers;
+          out.mod_cust[out_idx] = sum_mc / denom_surv;
+          out.mod_inv[out_idx] = sum_mi / denom_surv;
+          out.mod_whole[out_idx] = sum_mw / denom_surv;
+          out.cash[out_idx] = sum_cash / denom_surv;
+          out.components[out_idx] = sum_comp / denom_surv;
+
+          if (sum_surv_sales > 0) {
+            const double denom_sales = static_cast<double>(sum_surv_sales);
+            out.mod_cust_sw[out_idx] = sw_mc / denom_sales;
+            out.mod_whole_sw[out_idx] = sw_mw / denom_sales;
+            out.cash_sw[out_idx] = sw_cash / denom_sales;
+            out.components_sw[out_idx] = sw_comp / denom_sales;
+          }
+          // If sum_surv_sales == 0, sales-weighted columns remain NA_REAL.
+        } else {
+          out.total_sales[out_idx] = 0;
+          out.total_backers[out_idx] = 0;
+          // Per-survivor metrics remain NA_REAL when n_surv == 0.
+        }
+      }
+
+      // --- Steps 5-7: Target Selection, Gear 1 Free Search, Gear 2 Paid Search ---
+      for (int j : surv_idx) {
+        const InnovateExtResult res = innovate_firm_ext(
+            firms[j], F_chars, F_total, key_buf, top_r, new_col, affected, u_new
+        );
+        if (res.arch_success) {
+          win.add(res);
+        }
+      }
+
+      // Flush interval-windowed Gear 2 metrics at record_periods and reset for next window
+      if (is_record_t) {
+        const R_xlen_t out_idx = row_offset + static_cast<R_xlen_t>(rec_idx);
+        win.flush_to(out, out_idx);
+        win.reset();
+        ++rec_idx;
+      }
+    }
   }
 
-  // Return DataFrame with rep followed by the exact 8 columns of run_simulation_cpp()
-  return Rcpp::DataFrame::create(
-      Rcpp::Named("rep") = col_rep,
-      Rcpp::Named("t") = col_t,
-      Rcpp::Named("n_firms") = col_n_firms,
-      Rcpp::Named("modularity") = col_modularity,
-      Rcpp::Named("resources") = col_resources,
-      Rcpp::Named("components") = col_components,
-      Rcpp::Named("leader_share") = col_leader_share,
-      Rcpp::Named("attempts") = col_attempts,
-      Rcpp::Named("new_pleio") = col_new_pleio
-  );
+  // --- Construct 30-column DataFrame via Rcpp::List(30) (Rcpp::DataFrame::create caps at 20) ---
+  Rcpp::List cols(30);
+  cols[0]  = col_world_id;
+  cols[1]  = col_t;
+  cols[2]  = col_beta;
+  cols[3]  = col_alpha;
+  cols[4]  = col_p;
+  cols[5]  = col_n_firms;
+  cols[6]  = col_total_sales;
+  cols[7]  = col_total_backers;
+  cols[8]  = col_mod_cust;
+  cols[9]  = col_mod_inv;
+  cols[10] = col_mod_whole;
+  cols[11] = col_cash;
+  cols[12] = col_components;
+  cols[13] = col_mod_cust_sw;
+  cols[14] = col_mod_whole_sw;
+  cols[15] = col_cash_sw;
+  cols[16] = col_components_sw;
+  cols[17] = col_n_arch_success;
+  cols[18] = col_tries_uncensored;
+  cols[19] = col_tries_within_period;
+  cols[20] = col_new_pleio_cust;
+  cols[21] = col_new_pleio_whole;
+  cols[22] = col_spillover;
+  cols[23] = col_n_early_losers;
+  cols[24] = col_loser_dead;
+  cols[25] = col_loser_alive_no_cust;
+  cols[26] = col_loser_alive_with_cust;
+  cols[27] = col_winner_dead;
+  cols[28] = col_winner_alive_no_cust;
+  cols[29] = col_winner_alive_with_cust;
+
+  Rcpp::CharacterVector col_names(30);
+  col_names[0]  = "world_id";
+  col_names[1]  = "t";
+  col_names[2]  = "beta";
+  col_names[3]  = "alpha";
+  col_names[4]  = "p";
+  col_names[5]  = "n_firms";
+  col_names[6]  = "total_sales";
+  col_names[7]  = "total_backers";
+  col_names[8]  = "mod_cust";
+  col_names[9]  = "mod_inv";
+  col_names[10] = "mod_whole";
+  col_names[11] = "cash";
+  col_names[12] = "components";
+  col_names[13] = "mod_cust_sw";
+  col_names[14] = "mod_whole_sw";
+  col_names[15] = "cash_sw";
+  col_names[16] = "components_sw";
+  col_names[17] = "n_arch_success";
+  col_names[18] = "tries_uncensored";
+  col_names[19] = "tries_within_period";
+  col_names[20] = "new_pleio_cust";
+  col_names[21] = "new_pleio_whole";
+  col_names[22] = "spillover";
+  col_names[23] = "n_early_losers";
+  col_names[24] = "loser_dead";
+  col_names[25] = "loser_alive_no_cust";
+  col_names[26] = "loser_alive_with_cust";
+  col_names[27] = "winner_dead";
+  col_names[28] = "winner_alive_no_cust";
+  col_names[29] = "winner_alive_with_cust";
+
+  cols.attr("names") = col_names;
+  cols.attr("class") = "data.frame";
+  cols.attr("row.names") = Rcpp::IntegerVector::create(NA_INTEGER, -static_cast<int>(total_rows));
+
+  return Rcpp::DataFrame(cols);
 }

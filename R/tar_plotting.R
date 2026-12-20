@@ -1,30 +1,21 @@
 # ==============================================================================
 # R/tar_plotting.R
-# Verbatim Publication-Ready Plotting Theme, Palettes, and Figures 3-7
+# Publication-Ready Plotting Theme, Palettes, and Figures 1-10 for the
+# Experiment 1 Continuous Tastes & Investor Extension (`docs/extension.md`)
 # ==============================================================================
 # Purpose:
-#   Encapsulates the ggplot2 theme, colorblind-safe palettes, and patchwork
-#   figure constructors from `R/co_evolution_replication.R` as pure functions
-#   for `{targets}` targets `fig3` through `fig7`.
-#
-# Correspondence to `R/co_evolution_replication.R`:
-#   - `theme_icc()`   <-> lines 28-38  (custom publication-ready ggplot2 theme)
-#   - `regime_colors` <-> lines 41-46  (Experiment 1 demand-regime palette)
-#   - `sched_colors`  <-> lines 502-506 (Experiment 2 transition-schedule palette)
-#   - `plot_fig3()`   <-> lines 363-388 (Figure 3: Surviving firms & modularity)
-#   - `plot_fig4()`   <-> lines 390-415 (Figure 4: Resources & component count)
-#   - `plot_fig5()`   <-> lines 417-436 (Figure 5: Arch. attempts & pleiotropy)
-#   - `plot_fig6()`   <-> lines 478-499 (Figure 6: Baseline 30-60-90 dynamics)
-#   - `plot_fig7()`   <-> lines 501-526 (Figure 7: Cross-schedule comparison)
+#   Provides `theme_icc()`, colorblind-safe palettes, and pure `ggplot2` +
+#   `patchwork` constructors `plot_fig1()` through `plot_fig10()` for:
+#     Part I  (Batch A, continuous paper):   fig1, fig2, fig3
+#     Part II (Batches B, C, D, investors):  fig4, fig5, fig6, fig7, fig8,
+#                                            fig9, fig10
 #
 # Note:
-#   Requires `tidyverse` (specifically `ggplot2` and `dplyr`) and `patchwork`
-#   (for the `/` vertical panel-stacking operator) to be attached, which is
-#   configured in `_targets.R` via `tar_option_set(packages = ...)`.
+#   Requires `tidyverse` (`ggplot2`, `dplyr`) and `patchwork` to be attached,
+#   which is configured in `_targets.R` via `tar_option_set(packages = ...)`.
 # ==============================================================================
 
 # Custom publication-ready ggplot2 theme
-# Verbatim translation of `R/co_evolution_replication.R` lines 28-38
 theme_icc <- function() {
   theme_minimal(base_size = 12) +
     theme(
@@ -37,203 +28,507 @@ theme_icc <- function() {
     )
 }
 
-# Clean colorblind-safe palette for Experiment 1 demand regimes
-# Verbatim translation of `R/co_evolution_replication.R` lines 41-46
-regime_colors <- c(
-  "1/F (Diffuse)"     = "#1b9e77",
-  "0.5 (Moderate)"    = "#7570b3",
-  "0.7 (High)"        = "#d95f02",
-  "1.0 (Polarized)"   = "#e7298a"
+# Colorblind-safe palette for recorded snapshot periods
+period_colors <- c(
+  "t = 15"  = "#1b9e77",
+  "t = 30"  = "#7570b3",
+  "t = 60"  = "#d95f02",
+  "t = 120" = "#e7298a"
 )
 
-# Clean colorblind-safe palette for Experiment 2 transition schedules
-# Verbatim translation of `R/co_evolution_replication.R` lines 502-506
-sched_colors <- c(
-  "Baseline (30-60-90)" = "#2c3e50",
-  "Early (15-60-105)"   = "#1b9e77",
-  "Late (45-60-75)"     = "#d95f02"
+# Colorblind-safe palette for Customer focus (beta) vs Investor focus (alpha)
+taste_colors <- c(
+  "Customer focus (beta)"  = "#1b9e77",
+  "Investor focus (alpha)" = "#d95f02"
 )
 
+# Colorblind-safe palette for Batches A, B, and C in Figure 7
+money_batch_colors <- c(
+  "A. Original (cust = 1)"            = "#2c3e50",
+  "B. Self-funded (cust = 1 + p)"     = "#1b9e77",
+  "C. Investors (cust = 1, inv = p)"  = "#d95f02"
+)
+
+# Colorblind-safe palette for early-loser 3-fate stacked bars in Figure 8
+fate_colors <- c(
+  "Dead"                    = "#7f8c8d",
+  "Alive without customers" = "#e67e22",
+  "Alive with customers"    = "#1b9e77"
+)
+
+# Sequential 4-band palette for investor payment p in Figure 4
+p_band_palette <- c("#66c2a5", "#3288bd", "#5e4fa2", "#d53e4f")
+
+# Internal helper: format integer `t` as ordered factor `"t = 15"`, ...
+.as_period_factor <- function(t_vec) {
+  u <- sort(unique(as.integer(t_vec)))
+  lvls <- paste0("t = ", u)
+  factor(paste0("t = ", as.integer(t_vec)), levels = lvls)
+}
+
+# Internal helper: friendly labels for contest outcome facets
+.label_contest_outcome <- function(outcome_vec) {
+  lvls <- c("n_firms", "mod_whole", "mod_whole_sw")
+  labs <- c(
+    "Surviving Firms",
+    "Whole-Product Modularity (Unweighted)",
+    "Whole-Product Modularity (Sales-Weighted)"
+  )
+  factor(outcome_vec, levels = lvls, labels = labs)
+}
+
 # ==============================================================================
-# EXPERIMENT 1 FIGURES (FIGURES 3, 4, 5)
+# PART I: THE PAPER, MADE CONTINUOUS (BATCH A — FIGURES 1, 2, 3)
 # ==============================================================================
 
-#' Plot Figure 3: Surviving firms and product modularity under constant demand
+#' Plot Figure 1: Firms alive vs beta across recorded periods (Batch A)
 #'
-#' Verbatim translation of `# ---- fig3 ----` in `R/co_evolution_replication.R`
-#' lines 363-388.
+#' Plots world-level mean surviving firms with 95% CI ribbons across
+#' `t in {15, 30, 60, 120}`, overlaying discrete-beta validation dots at `t = 30`
+#' from `val_test1` (both `[NEW 1]` random favourites and paper deterministic
+#' favourites).
 #'
-#' @param exp1_sum Summarized Experiment 1 tibble from `summarize_exp1()`.
-#' @return A `patchwork` composite ggplot object (`p3a / p3b`).
-plot_fig3 <- function(exp1_sum) {
-  # Panel A: Surviving firms over time across constant beta_mode regimes (lines 364-371)
-  p3a <- ggplot(exp1_sum, aes(x = t, y = n_firms, color = regime)) +
+#' @param batch_a_sum List returned by `summarize_batch_a()`.
+#' @param val_test1 Tibble returned by `run_validation_test1()`.
+#' @return A `ggplot` object.
+plot_fig1 <- function(batch_a_sum, val_test1) {
+  df <- batch_a_sum$binned |>
+    dplyr::mutate(t_lab = .as_period_factor(t))
+
+  dots <- val_test1 |>
+    dplyr::mutate(
+      mode_lab = dplyr::if_else(
+        favourite_mode == "random_favourites",
+        "Discrete beta (t = 30, random favs)",
+        "Discrete beta (t = 30, paper cyclic favs)"
+      )
+    )
+
+  ggplot(df, aes(x = beta_mid, y = n_firms_mean, color = t_lab, fill = t_lab)) +
+    geom_ribbon(aes(ymin = n_firms_lo, ymax = n_firms_hi), alpha = 0.16, color = NA) +
     geom_line(linewidth = 1.1) +
-    scale_color_manual(values = regime_colors, name = expression(beta^{mode})) +
+    geom_point(
+      data        = dots,
+      mapping     = aes(x = beta, y = n_firms_mean, shape = mode_lab),
+      inherit.aes = FALSE,
+      color       = "#2c3e50",
+      size        = 3.0,
+      stroke      = 0.9
+    ) +
+    scale_color_manual(values = period_colors, name = "Period") +
+    scale_fill_manual(values = period_colors, guide = "none") +
+    scale_shape_manual(
+      values = c(
+        "Discrete beta (t = 30, random favs)"       = 16,
+        "Discrete beta (t = 30, paper cyclic favs)" = 2
+      ),
+      name = "Validation (t = 30)"
+    ) +
     labs(
-      title = "Panel A: Surviving Firms (Constant Preferences)",
-      x = "Time (t)", y = "Average Number of Firms"
+      title    = "Figure 1. Firms Alive Across Continuous Customer Focus (Batch A)",
+      subtitle = "World-level band means with 95% CIs; dots show discrete-beta checks at t = 30",
+      x        = expression("Customer focus (" * beta * ")"),
+      y        = "Average Surviving Firms"
+    ) +
+    theme_icc()
+}
+
+#' Plot Figure 2: Customer-block modularity vs beta with empirical peaks (Batch A)
+#'
+#' Panel A shows unweighted surviving-firm modularity (`mod_cust`); Panel B
+#' shows the sales-weighted check (`mod_cust_sw`). Each curve marks its
+#' empirical peak `beta*`.
+#'
+#' @param batch_a_sum List returned by `summarize_batch_a()`.
+#' @return A `patchwork` composite ggplot object (`p2a / p2b`).
+plot_fig2 <- function(batch_a_sum) {
+  df <- batch_a_sum$binned |>
+    dplyr::mutate(t_lab = .as_period_factor(t))
+
+  peaks <- batch_a_sum$peaks |>
+    dplyr::mutate(t_lab = .as_period_factor(t))
+
+  p2a <- ggplot(df, aes(x = beta_mid, y = mod_cust_mean, color = t_lab, fill = t_lab)) +
+    geom_ribbon(aes(ymin = mod_cust_lo, ymax = mod_cust_hi), alpha = 0.16, color = NA) +
+    geom_line(linewidth = 1.1) +
+    geom_point(
+      data        = peaks,
+      mapping     = aes(x = beta_star_mod, y = peak_mod_cust, color = t_lab),
+      inherit.aes = FALSE,
+      size        = 3.5,
+      shape       = 18
+    ) +
+    scale_color_manual(values = period_colors, name = "Period") +
+    scale_fill_manual(values = period_colors, guide = "none") +
+    labs(
+      title    = "Panel A: Customer-Block Modularity (Unweighted Survivors)",
+      subtitle = "Diamonds mark empirical peak beta* per recorded period",
+      x        = expression("Customer focus (" * beta * ")"),
+      y        = "Customer-Block Modularity (M)"
     ) +
     theme_icc()
 
-  # Panel B: Cross-regime modularity snapshots at t = 5, 15, 30 (lines 373-386)
-  p3b <- exp1_sum %>%
-    filter(t %in% c(5, 15, 30)) %>%
-    mutate(t_lab = factor(paste0("t = ", t), levels = c("t = 5", "t = 15", "t = 30"))) %>%
-    ggplot(aes(x = regime, y = modularity, group = 1)) +
-    geom_line(color = "#2c3e50", linewidth = 0.9) +
-    geom_point(aes(color = regime), size = 3.2) +
-    scale_color_manual(values = regime_colors, guide = "none") +
-    facet_wrap(~t_lab) +
-    labs(
-      title = "Panel B: Product Modularity Across Demand Regimes",
-      x = expression(beta^{mode}), y = "Modularity Index (M)"
+  p2b <- ggplot(df, aes(x = beta_mid, y = mod_cust_sw_mean, color = t_lab, fill = t_lab)) +
+    geom_ribbon(aes(ymin = mod_cust_sw_lo, ymax = mod_cust_sw_hi), alpha = 0.16, color = NA) +
+    geom_line(linewidth = 1.1) +
+    geom_point(
+      data        = peaks,
+      mapping     = aes(x = beta_star_mod_sw, y = peak_mod_cust_sw, color = t_lab),
+      inherit.aes = FALSE,
+      size        = 3.5,
+      shape       = 18
     ) +
-    theme_icc() +
-    theme(axis.text.x = element_text(angle = 25, hjust = 1))
+    scale_color_manual(values = period_colors, name = "Period") +
+    scale_fill_manual(values = period_colors, guide = "none") +
+    labs(
+      title    = "Panel B: Customer-Block Modularity (Sales-Weighted Check)",
+      subtitle = "Weighted by firm customer sales S_{j,t} to guard against weak-survivor bias",
+      x        = expression("Customer focus (" * beta * ")"),
+      y        = "Sales-Weighted Modularity (M)"
+    ) +
+    theme_icc()
 
-  # Stack Panel A above Panel B via patchwork (line 388)
-  p3a / p3b
+  (p2a / p2b) +
+    patchwork::plot_layout(guides = "collect") +
+    patchwork::plot_annotation(
+      title = "Figure 2. Product Modularity & Shifting Peak Across Time (Batch A)"
+    ) &
+    theme(legend.position = "bottom")
 }
 
-#' Plot Figure 4: Accumulated resources and product component count
+#' Plot Figure 3: Mechanism 4-panel patchwork in Batch A
 #'
-#' Verbatim translation of `# ---- fig4 ----` in `R/co_evolution_replication.R`
-#' lines 390-415.
+#' Displays accumulated cash, component count `N`, uncensored Gear 2 tries per
+#' architectural success, and customer features touched by newly added
+#' components across `beta` and `t in {15, 30, 60, 120}`.
 #'
-#' @param exp1_sum Summarized Experiment 1 tibble from `summarize_exp1()`.
+#' @param batch_a_sum List returned by `summarize_batch_a()`.
+#' @return A `patchwork` 2x2 composite ggplot object.
+plot_fig3 <- function(batch_a_sum) {
+  df <- batch_a_sum$binned |>
+    dplyr::mutate(t_lab = .as_period_factor(t))
+
+  make_panel <- function(y_col, lo_col, hi_col, title_txt, y_lab) {
+    ggplot(df, aes(x = beta_mid, y = .data[[y_col]], color = t_lab, fill = t_lab)) +
+      geom_ribbon(aes(ymin = .data[[lo_col]], ymax = .data[[hi_col]]), alpha = 0.15, color = NA, na.rm = TRUE) +
+      geom_line(linewidth = 1.0, na.rm = TRUE) +
+      scale_color_manual(values = period_colors, name = "Period") +
+      scale_fill_manual(values = period_colors, guide = "none") +
+      labs(
+        title = title_txt,
+        x     = expression("Customer focus (" * beta * ")"),
+        y     = y_lab
+      ) +
+      theme_icc()
+  }
+
+  p_cash  <- make_panel("cash_mean", "cash_lo", "cash_hi",
+                        "A. Accumulated Cash", "Mean Cash per Survivor")
+  p_comp  <- make_panel("components_mean", "components_lo", "components_hi",
+                        "B. Product Components (N)", "Mean Components")
+  p_tries <- make_panel("tries_uncensored_mean", "tries_uncensored_lo", "tries_uncensored_hi",
+                        "C. Tries per Gear 2 Success (Uncensored)", "Mean Tries")
+  p_pleio <- make_panel("new_pleio_cust_mean", "new_pleio_cust_lo", "new_pleio_cust_hi",
+                        "D. Customer Features Touched (New Component)", "Mean Customer Pleiotropy")
+
+  ((p_cash + p_comp) / (p_tries + p_pleio)) +
+    patchwork::plot_layout(guides = "collect") +
+    patchwork::plot_annotation(
+      title = "Figure 3. Mechanisms Driving the Modularity Peak (Batch A)"
+    ) &
+    theme(legend.position = "bottom")
+}
+
+# ==============================================================================
+# PART II: INVESTORS (BATCHES B, C, D — FIGURES 4 THROUGH 10)
+# ==============================================================================
+
+#' Plot Figure 4: Two tastes side by side across bands of p (Batch C)
+#'
+#' Plots `n_firms` (top) and `mod_whole` (bottom) against `beta` (left) and
+#' `alpha` (right) with one curve + 95% CI ribbon per band of investor payment `p`.
+#'
+#' @param two_tastes_sum Tibble returned by `summarize_two_tastes()`.
+#' @param focal_t Integer snapshot period to plot (default `120L`).
 #' @return A `patchwork` composite ggplot object (`p4a / p4b`).
-plot_fig4 <- function(exp1_sum) {
-  # Panel A: Average accumulated resources per surviving firm (lines 391-398)
-  p4a <- ggplot(exp1_sum, aes(x = t, y = resources, color = regime)) +
-    geom_line(linewidth = 1.1) +
-    scale_color_manual(values = regime_colors, name = expression(beta^{mode})) +
+plot_fig4 <- function(two_tastes_sum, focal_t = 120L) {
+  df <- two_tastes_sum |>
+    dplyr::filter(t == as.integer(focal_t))
+
+  n_bands <- length(levels(df$p_band))
+  cols <- grDevices::colorRampPalette(p_band_palette)(n_bands)
+  names(cols) <- levels(df$p_band)
+
+  p4a <- ggplot(df, aes(x = taste_mid, y = n_firms_mean, color = p_band, fill = p_band)) +
+    geom_ribbon(aes(ymin = n_firms_lo, ymax = n_firms_hi), alpha = 0.14, color = NA) +
+    geom_line(linewidth = 1.0) +
+    facet_wrap(~taste_type) +
+    scale_color_manual(values = cols, name = "Investor payment (p) band") +
+    scale_fill_manual(values = cols, guide = "none") +
     labs(
-      title = "Panel A: Accumulated Resources per Surviving Firm",
-      x = "Time (t)", y = "Average Resources"
+      title = paste0("Panel A: Surviving Firms (t = ", focal_t, ")"),
+      x     = "Taste focus parameter",
+      y     = "Average Surviving Firms"
     ) +
     theme_icc()
 
-  # Panel B: Average component count N at t = 5, 15, 30 (lines 400-413)
-  p4b <- exp1_sum %>%
-    filter(t %in% c(5, 15, 30)) %>%
-    mutate(t_lab = factor(paste0("t = ", t), levels = c("t = 5", "t = 15", "t = 30"))) %>%
-    ggplot(aes(x = regime, y = components, group = 1)) +
-    geom_line(color = "#2c3e50", linewidth = 0.9) +
-    geom_point(aes(color = regime), size = 3.2) +
-    scale_color_manual(values = regime_colors, guide = "none") +
-    facet_wrap(~t_lab) +
+  p4b <- ggplot(df, aes(x = taste_mid, y = mod_whole_mean, color = p_band, fill = p_band)) +
+    geom_ribbon(aes(ymin = mod_whole_lo, ymax = mod_whole_hi), alpha = 0.14, color = NA) +
+    geom_line(linewidth = 1.0) +
+    facet_wrap(~taste_type) +
+    scale_color_manual(values = cols, name = "Investor payment (p) band") +
+    scale_fill_manual(values = cols, guide = "none") +
     labs(
-      title = "Panel B: Average Number of Product Components (N)",
-      x = expression(beta^{mode}), y = "Number of Components"
+      title = paste0("Panel B: Whole-Product Modularity (t = ", focal_t, ")"),
+      x     = "Taste focus parameter",
+      y     = "Whole-Product Modularity (M)"
+    ) +
+    theme_icc()
+
+  (p4a / p4b) +
+    patchwork::plot_layout(guides = "collect") +
+    patchwork::plot_annotation(
+      title = "Figure 4. Two Tastes Side by Side Across Investor Payment Bands (Batch C)"
+    ) &
+    theme(legend.position = "bottom")
+}
+
+#' Plot Figure 5: The Contest — Strength_beta(p) vs Strength_alpha(p) (Batch C)
+#'
+#' Main figure of the study: plots bias-corrected `Strength_beta(p)` and
+#' `Strength_alpha(p)` with 95% bootstrap CI ribbons against `p`, with a
+#' vertical dashed line at `p = 1` (equal per-agent money), across surviving
+#' firms, unweighted whole-product modularity, and sales-weighted whole-product
+#' modularity.
+#'
+#' @param contest_c_sum Tibble returned by `summarize_contest()` for Batch C.
+#' @param focal_t Integer snapshot period to plot (default `120L`).
+#' @return A `ggplot` object.
+plot_fig5 <- function(contest_c_sum, focal_t = 120L) {
+  df <- contest_c_sum |>
+    dplyr::filter(t == as.integer(focal_t)) |>
+    dplyr::mutate(outcome_lab = .label_contest_outcome(outcome))
+
+  ggplot(df, aes(x = p_mid, y = strength, color = taste, fill = taste)) +
+    geom_vline(xintercept = 1.0, linetype = "dashed", color = "grey45") +
+    geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.18, color = NA) +
+    geom_line(linewidth = 1.15) +
+    geom_point(size = 2.0) +
+    facet_wrap(~outcome_lab, scales = "free_y") +
+    scale_color_manual(values = taste_colors, name = "Taste") +
+    scale_fill_manual(values = taste_colors, guide = "none") +
+    labs(
+      title    = paste0("Figure 5. The Contest: Customer vs. Investor Taste Strength (Batch C, t = ", focal_t, ")"),
+      subtitle = "Bias-corrected sd(E[Y | taste, p]) with 95% bootstrap CIs; dashed line marks equal payment (p = 1)",
+      x        = "Investor payment per period (p)",
+      y        = "Taste Strength"
+    ) +
+    theme_icc()
+}
+
+#' Plot Figure 6: The Map — 2D (beta x alpha) interaction heatmap near p = 1 (Batch C)
+#'
+#' Displays side-by-side 2D binned heatmaps of `beta` vs `alpha` for worlds with
+#' `p` near 1 (`ext_config$map_p_window`), colored by surviving firms (left) and
+#' whole-product modularity (right).
+#'
+#' @param map_2d_sum Tibble returned by `summarize_map_2d()`.
+#' @param focal_t Integer snapshot period to plot (default `120L`).
+#' @param map_p_window Numeric length-2 vector showing the `p` slice window.
+#' @return A `patchwork` composite ggplot object (`p6a + p6b`).
+plot_fig6 <- function(map_2d_sum, focal_t = 120L, map_p_window = c(0.8, 1.2)) {
+  df <- map_2d_sum |>
+    dplyr::filter(t == as.integer(focal_t))
+
+  p_txt <- sprintf("p in [%.2f, %.2f], t = %d", map_p_window[[1L]], map_p_window[[2L]], as.integer(focal_t))
+
+  p6a <- ggplot(df, aes(x = beta_mid, y = alpha_mid, fill = n_firms_mean)) +
+    geom_tile() +
+    scale_fill_viridis_c(option = "mako", name = "Firms") +
+    coord_fixed() +
+    labs(
+      title = "Panel A: Surviving Firms",
+      x     = expression("Customer focus (" * beta * ")"),
+      y     = expression("Investor focus (" * alpha * ")")
+    ) +
+    theme_icc()
+
+  p6b <- ggplot(df, aes(x = beta_mid, y = alpha_mid, fill = mod_whole_mean)) +
+    geom_tile() +
+    scale_fill_viridis_c(option = "viridis", name = "Modularity") +
+    coord_fixed() +
+    labs(
+      title = "Panel B: Whole-Product Modularity",
+      x     = expression("Customer focus (" * beta * ")"),
+      y     = expression("Investor focus (" * alpha * ")")
+    ) +
+    theme_icc()
+
+  (p6a + p6b) +
+    patchwork::plot_annotation(
+      title    = "Figure 6. The Map: Joint Effect of Customer and Investor Focus (Batch C)",
+      subtitle = paste0("2D binned means for ", p_txt)
+    )
+}
+
+#' Plot Figure 7: More money or different money? (Batches A, B, C)
+#'
+#' Compares surviving firms (Panel A) and customer-block modularity (Panel B)
+#' against `p` across Batches A (baseline), B (self-funded `1 + p`), and C
+#' (investors `p`).
+#'
+#' @param money_comp_sum Tibble returned by `summarize_money_comparison()`.
+#' @param focal_t Integer snapshot period to plot (default `120L`).
+#' @return A `patchwork` composite ggplot object (`p7a / p7b`).
+plot_fig7 <- function(money_comp_sum, focal_t = 120L) {
+  df <- money_comp_sum |>
+    dplyr::filter(t == as.integer(focal_t))
+
+  p7a <- ggplot(df, aes(x = p_mid, y = n_firms_mean, color = batch_label, fill = batch_label)) +
+    geom_ribbon(aes(ymin = n_firms_lo, ymax = n_firms_hi), alpha = 0.15, color = NA) +
+    geom_line(linewidth = 1.1) +
+    scale_color_manual(values = money_batch_colors, name = "Batch") +
+    scale_fill_manual(values = money_batch_colors, guide = "none") +
+    labs(
+      title = paste0("Panel A: Surviving Firms (t = ", focal_t, ")"),
+      x     = "Payment parameter (p)",
+      y     = "Average Surviving Firms"
+    ) +
+    theme_icc()
+
+  p7b <- ggplot(df, aes(x = p_mid, y = mod_cust_mean, color = batch_label, fill = batch_label)) +
+    geom_ribbon(aes(ymin = mod_cust_lo, ymax = mod_cust_hi), alpha = 0.15, color = NA) +
+    geom_line(linewidth = 1.1) +
+    scale_color_manual(values = money_batch_colors, name = "Batch") +
+    scale_fill_manual(values = money_batch_colors, guide = "none") +
+    labs(
+      title = paste0("Panel B: Customer-Block Modularity (t = ", focal_t, ")"),
+      x     = "Payment parameter (p)",
+      y     = "Customer-Block Modularity (M)"
+    ) +
+    theme_icc()
+
+  (p7a / p7b) +
+    patchwork::plot_layout(guides = "collect") +
+    patchwork::plot_annotation(
+      title    = "Figure 7. More Money (B - A) vs. Different Money (C - B)",
+      subtitle = "World-level band means with 95% CIs across shared starting worlds"
+    ) &
+    theme(legend.position = "bottom")
+}
+
+#' Plot Figure 8: Can losers be saved? Early-loser fates & early-winner survival
+#'
+#' Left panel shows stacked bars of period-1 early losers' 3 fates (*Dead*,
+#' *Alive without customers*, *Alive with customers*) in Batches A, B, and C.
+#' Right panel shows period-1 early winners' survival rate (with 95% CIs).
+#'
+#' @param early_fates_sum List returned by `summarize_early_fates()`.
+#' @param focal_t Integer snapshot period to plot (default `120L`).
+#' @return A `patchwork` composite ggplot object (`p8a + p8b`).
+plot_fig8 <- function(early_fates_sum, focal_t = 120L) {
+  losers_df <- early_fates_sum$losers |>
+    dplyr::filter(t == as.integer(focal_t))
+
+  winners_df <- early_fates_sum$winners |>
+    dplyr::filter(t == as.integer(focal_t))
+
+  p8a <- ggplot(losers_df, aes(x = batch_label, y = prop, fill = fate)) +
+    geom_col(width = 0.62) +
+    scale_fill_manual(values = fate_colors, name = "Fate of Period-1 Losers") +
+    scale_y_continuous(labels = function(x) paste0(round(100 * x), "%")) +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(
+      title = paste0("Panel A: Fate of Period-1 Losers (t = ", focal_t, ")"),
+      x     = NULL,
+      y     = "Mean Share of Early Losers"
     ) +
     theme_icc() +
-    theme(axis.text.x = element_text(angle = 25, hjust = 1))
+    theme(axis.text.x = element_text(angle = 15, hjust = 1))
 
-  # Stack Panel A above Panel B via patchwork (line 415)
-  p4a / p4b
+  p8b <- ggplot(winners_df, aes(x = batch_label, y = surv_mean)) +
+    geom_col(fill = "#2c3e50", width = 0.55, alpha = 0.88) +
+    geom_errorbar(aes(ymin = surv_lo, ymax = surv_hi), width = 0.18, linewidth = 0.8) +
+    scale_y_continuous(labels = function(x) paste0(round(100 * x), "%")) +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(
+      title = paste0("Panel B: Survival of Period-1 Winners (t = ", focal_t, ")"),
+      x     = NULL,
+      y     = "Mean Survival Rate (95% CI)"
+    ) +
+    theme_icc() +
+    theme(axis.text.x = element_text(angle = 15, hjust = 1))
+
+  (p8a + p8b) +
+    patchwork::plot_annotation(
+      title = "Figure 8. Can Early Losers Be Saved—And at What Cost to Early Winners?"
+    )
 }
 
-#' Plot Figure 5: Architectural innovation attempts and newly added pleiotropy
+#' Plot Figure 9: Does the product split in two? Architectural spillover vs p
 #'
-#' Verbatim translation of `# ---- fig5 ----` in `R/co_evolution_replication.R`
-#' lines 417-436.
+#' Plots mean cross-block spillover (other-side features touched by newly added
+#' Gear 2 components) vs `p` across recorded periods in Batch C, with a
+#' horizontal dashed reference line at `3.5` (pure chance).
 #'
-#' @param exp1_sum Summarized Experiment 1 tibble from `summarize_exp1()`.
-#' @return A `patchwork` composite ggplot object (`p5a / p5b`).
-plot_fig5 <- function(exp1_sum) {
-  # Panel A: Mean attempts before architectural innovation success (lines 418-425)
-  # `na.rm = TRUE` omits periods with no architectural innovation successes
-  p5a <- ggplot(exp1_sum, aes(x = t, y = attempts, color = regime)) +
-    geom_line(linewidth = 1.0, na.rm = TRUE) +
-    scale_color_manual(values = regime_colors, name = expression(beta^{mode})) +
+#' @param spillover_sum Tibble returned by `summarize_spillover()`.
+#' @return A `ggplot` object.
+plot_fig9 <- function(spillover_sum) {
+  df <- spillover_sum |>
+    dplyr::mutate(t_lab = .as_period_factor(t))
+
+  ggplot(df, aes(x = p_mid, y = spillover_mean, color = t_lab, fill = t_lab)) +
+    geom_hline(yintercept = 3.5, linetype = "dashed", color = "grey35", linewidth = 0.9) +
+    geom_ribbon(aes(ymin = spillover_lo, ymax = spillover_hi), alpha = 0.15, color = NA, na.rm = TRUE) +
+    geom_line(linewidth = 1.1, na.rm = TRUE) +
+    scale_color_manual(values = period_colors, name = "Period Window Ending") +
+    scale_fill_manual(values = period_colors, guide = "none") +
     labs(
-      title = "Panel A: Attempts Before Architectural Innovation Success",
-      x = "Time (t)", y = "Mean Attempts"
+      title    = "Figure 9. Does the Product Split in Two? Cross-Block Spillover (Batch C)",
+      subtitle = "Other-side features touched per new component (95% CIs); dashed line = 3.5 (pure chance)",
+      x        = "Investor payment per period (p)",
+      y        = "Mean Cross-Block Spillover"
     ) +
     theme_icc()
-
-  # Panel B: Mean pleiotropy of newly added components (lines 427-434)
-  p5b <- ggplot(exp1_sum, aes(x = t, y = new_pleio, color = regime)) +
-    geom_line(linewidth = 1.0, na.rm = TRUE) +
-    scale_color_manual(values = regime_colors, name = expression(beta^{mode})) +
-    labs(
-      title = "Panel B: Pleiotropy of Newly Added Component",
-      x = "Time (t)", y = "Mean Pleiotropy (P)"
-    ) +
-    theme_icc()
-
-  # Stack Panel A above Panel B via patchwork (line 436)
-  p5a / p5b
 }
 
-# ==============================================================================
-# EXPERIMENT 2 FIGURES (FIGURES 6, 7)
-# ==============================================================================
-
-#' Plot Figure 6: Industry shakeout and leader share under baseline evolution
+#' Plot Figure 10: Patience — Contest plot comparing Batch C (3-period) vs Batch D (1-period)
 #'
-#' Verbatim translation of `# ---- fig6 ----` in `R/co_evolution_replication.R`
-#' lines 478-499.
+#' Compares `Strength_beta(p)` and `Strength_alpha(p)` side-by-side between
+#' patient investors (Batch C, 3-period commitment) and impatient investors
+#' (Batch D, 1-period commitment).
 #'
-#' @param exp2_sum Summarized Experiment 2 tibble from `summarize_exp2()`.
-#' @return A `patchwork` composite ggplot object (`p6a / p6b`).
-plot_fig6 <- function(exp2_sum) {
-  # Filter to the Baseline (30-60-90) transition schedule (line 479)
-  base_df <- exp2_sum %>% filter(schedule == "Baseline (30-60-90)")
+#' @param contest_c_sum Tibble returned by `summarize_contest()` for Batch C.
+#' @param contest_d_sum Tibble returned by `summarize_contest()` for Batch D.
+#' @param focal_t Integer snapshot period to plot (default `120L`).
+#' @return A `ggplot` object.
+plot_fig10 <- function(contest_c_sum, contest_d_sum, focal_t = 120L) {
+  df <- dplyr::bind_rows(contest_c_sum, contest_d_sum) |>
+    dplyr::filter(t == as.integer(focal_t)) |>
+    dplyr::mutate(
+      outcome_lab = .label_contest_outcome(outcome),
+      batch_lab   = factor(
+        batch,
+        levels = c(
+          "C. Investors (3-period commitment)",
+          "D. Impatient investors (1-period)"
+        )
+      )
+    )
 
-  # Panel A: Surviving firms with dashed vertical lines at demand transitions (lines 481-488)
-  p6a <- ggplot(base_df, aes(x = t, y = n_firms)) +
-    geom_vline(xintercept = c(30, 60, 90), linetype = "dashed", color = "grey55") +
-    geom_line(color = "#2c3e50", linewidth = 1.1) +
-    labs(
-      title = "Panel A: Surviving Firms Under Evolving Preferences (30-60-90)",
-      x = "Time (t)", y = "Average Number of Firms"
-    ) +
-    theme_icc()
-
-  # Panel B: Market leader share (%) with dashed transition markers (lines 490-497)
-  p6b <- ggplot(base_df, aes(x = t, y = leader_share)) +
-    geom_vline(xintercept = c(30, 60, 90), linetype = "dashed", color = "grey55") +
-    geom_line(color = "#e7298a", linewidth = 1.1) +
-    labs(
-      title = "Panel B: Market Leader Share (%)",
-      x = "Time (t)", y = "Leader Market Share (%)"
-    ) +
-    theme_icc()
-
-  # Stack Panel A above Panel B via patchwork (line 499)
-  p6a / p6b
-}
-
-#' Plot Figure 7: Surviving firms and modularity across transition schedules
-#'
-#' Verbatim translation of `# ---- fig7 ----` in `R/co_evolution_replication.R`
-#' lines 501-526.
-#'
-#' @param exp2_sum Summarized Experiment 2 tibble from `summarize_exp2()`.
-#' @return A `patchwork` composite ggplot object (`p7a / p7b`).
-plot_fig7 <- function(exp2_sum) {
-  # Panel A: Surviving firms across Baseline, Early, and Late schedules (lines 508-515)
-  p7a <- ggplot(exp2_sum, aes(x = t, y = n_firms, color = schedule)) +
+  ggplot(df, aes(x = p_mid, y = strength, color = taste, fill = taste)) +
+    geom_vline(xintercept = 1.0, linetype = "dashed", color = "grey45") +
+    geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.18, color = NA) +
     geom_line(linewidth = 1.1) +
-    scale_color_manual(values = sched_colors, name = "Transition Schedule") +
+    geom_point(size = 1.8) +
+    facet_grid(outcome_lab ~ batch_lab, scales = "free_y") +
+    scale_color_manual(values = taste_colors, name = "Taste") +
+    scale_fill_manual(values = taste_colors, guide = "none") +
     labs(
-      title = "Panel A: Surviving Firms Across Transition Schedules",
-      x = "Time (t)", y = "Average Number of Firms"
+      title    = paste0("Figure 10. Patience: Taste-Strength Contest in Batch C vs. Batch D (t = ", focal_t, ")"),
+      subtitle = "Bias-corrected sd(E[Y | taste, p]) with 95% bootstrap CIs; dashed line marks p = 1",
+      x        = "Investor payment per period (p)",
+      y        = "Taste Strength"
     ) +
     theme_icc()
-
-  # Panel B: Product modularity index (M) across transition schedules (lines 517-524)
-  p7b <- ggplot(exp2_sum, aes(x = t, y = modularity, color = schedule)) +
-    geom_line(linewidth = 1.1) +
-    scale_color_manual(values = sched_colors, name = "Transition Schedule") +
-    labs(
-      title = "Panel B: Degree of Product Modularity Across Transition Schedules",
-      x = "Time (t)", y = "Modularity Index (M)"
-    ) +
-    theme_icc()
-
-  # Stack Panel A above Panel B via patchwork (line 526)
-  p7a / p7b
 }
