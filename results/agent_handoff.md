@@ -61,10 +61,10 @@ Main effects, each averaged over the other two switches, paired by world.
 | final_hist_regret | 45-60-75 | -0.116 [-0.124, -0.108] | 0.003 [-0.006, 0.011] | -0.003 [-0.011, 0.005] |
 | renewal_rate | 45-60-75 | -0.049 [-0.075, -0.023] | -0.026 [-0.051, -0.001] | -0.013 [-0.036, 0.010] |
 
-1. Candidate: S1 raises firm survival in all eight scenarios and lowers historical regret at T in all three Exp 2 schedules.
-2. Candidate: S1 lowers modularity at 0.5, 0.7 and in Exp 2, and lowers incumbent renewal in Exp 2.
-3. Candidate: S2 has no detectable main effect on modularity or historical regret at T.
-4. Candidate: S3 lowers modularity in all seven scenarios where it can operate, with no detectable gain in historical regret or renewal.
+1. Candidate: S1 raises the number of firms at T in all eight scenarios and lowers historical regret at T in all three Exp 2 schedules.
+2. Candidate: S1 lowers modularity at 0.5, 0.7 and in Exp 2, and lowers incumbent renewal in Exp 2. Modularity rises slightly at 1/F and 1.0. Part of the renewal fall may be mechanical (top two among more firms).
+3. Candidate: S2 has no detectable main effect on modularity or historical regret at T. It raises the killed-superior rate at 1/F, 0.5, 0.7, mixed and 45-60-75, and lowers renewal in 45-60-75.
+4. Candidate: S3 lowers modularity in all seven scenarios where it can operate, with no detectable gain in historical regret or renewal. In Exp 2 it slightly raises the number of firms and the killed-superior rate.
 
 ## D-7 (open): inherit minus redraw, cell 001
 
@@ -98,5 +98,7 @@ Recommendation: make leader entropy the primary measure and report Jaccard overl
 - "Rescued by debt" is parked. The report shows "borrowed and alive at T" for Exp 1 only; in Exp 2 that count is mostly new entrants.
 - The best-ever killed rate is 1 in every Exp 2 world, so it carries no information there.
 - The killed-superior rate has no chance benchmark; with 7 firms the top quartile is the top 2.
+- The observer sets the killed-superior rate to 0 in worlds with no exits. At 1.0 with S1 on, 45-67% of worlds have none. Among worlds with exits in both cells, the S1 effect there is -0.271 [-0.362, -0.181] (n = 110), not -0.545. Consider whether M-2 should treat these worlds as missing.
+- Historical regret is not evidence of elimination in Exp 1: the best-ever quality almost always belonged to a firm still alive, often the leader itself (target `best_ever_holder`). In Exp 2 it usually belonged to an exited firm.
 - The Exp 2 firm-count gap to the published Figure 6 remains (see `tests/test_g0.R`).
 - S1 is off if either `mu` or `delta` is 0. Loading the S3 hooks switches S3 on unless `extra = list(fixed_p_c = 0)`.

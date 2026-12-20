@@ -168,3 +168,21 @@ count_missing <- function(world) {
                      .by = c(scenario, variant, metric)) |>
     dplyr::filter(n_missing > 0L)
 }
+
+#' Killed-superior rate where it is defined: worlds with at least one exit
+#'
+#' The observer sets the rate to 0 when no firm exits. This table reports the
+#' share of such worlds and the paired difference from S0 among worlds with an
+#' exit in both cells.
+killed_rate_given_exits <- function(world) {
+  ref <- world |>
+    dplyr::filter(variant == "000") |>
+    dplyr::select(scenario, seed, ref_rate = killed_superior_rate, ref_exits = n_exited)
+  world |>
+    dplyr::inner_join(ref, by = c("scenario", "seed"), relationship = "many-to-one") |>
+    dplyr::summarise(
+      no_exit_share = mean(n_exited == 0),
+      mean_ci((killed_superior_rate - ref_rate)[n_exited > 0 & ref_exits > 0]),
+      .by = c(scenario, variant)
+    )
+}

@@ -139,3 +139,28 @@ simulate_m3 <- function(row, gate, engine_lib, n_replays = 10L) {
     dplyr::bind_rows() |>
     dplyr::mutate(scenario = row$scenario, variant = row$variant, .before = 1)
 }
+
+#' Who held the best-ever quality in the original model (S0)?
+#'
+#' Replays the S0 worlds and classifies the firm with the highest average quality
+#' seen up to T: the final leader itself, another living firm, or an exited firm.
+trace_best_ever <- function(grid, gate, engine_lib) {
+  stopifnot(isTRUE(gate))
+  symbol <- fast_engine_symbol(engine_lib)
+  rows   <- dplyr::filter(grid, variant == "000")
+  lapply(seq_len(nrow(rows)), function(i) {
+    cfg <- row_config(rows[i, ])
+    lapply(batch_seeds(rows$batch[i]), function(s) {
+      ob     <- run_world_fast(s, cfg, symbol = symbol)$observer
+      firm   <- ob$firm_df[which.max(ob$firm_df$peak_W_bar), ]
+      leader <- ob$period_df$leader_id[cfg$T_periods]
+      tibble::tibble(
+        scenario = rows$scenario[i],
+        seed     = s,
+        regret   = ob$summary$final_hist_regret,
+        holder   = if (firm$firm_id == leader) "leader" else if (firm$alive_end) "alive" else "exited"
+      )
+    })
+  }) |>
+    dplyr::bind_rows()
+}

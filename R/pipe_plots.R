@@ -64,7 +64,7 @@ scale_switch <- function() {
 
 #' S0 time paths by demand regime
 plot_regime_paths <- function(period_means) {
-  keep <- c("n_firms", "modularity")
+  keep <- c("n_firms", "leader_share", "modularity")
   d <- period_means |>
     filter(variant == "000", scenario %in% names(REGIME_LAB), metric %in% keep) |>
     mutate(metric = metric_factor(metric, keep), regime = factor(scenario, names(REGIME_LAB)))

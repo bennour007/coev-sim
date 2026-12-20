@@ -128,6 +128,10 @@ list(
       summarise_periods()
   ),
 
+  # Checks on how two selection measures may be read
+  tar_target(best_ever_holder, trace_best_ever(bind_rows(exp1_grid, exp2_grid), gate, engine_lib)),
+  tar_target(killed_given_exits, killed_rate_given_exits(exp_world)),
+
   # ---- 7. Report: reads the tables above with tar_read(), simulates nothing ----
   tar_target(report_files, c("report.qmd", "R/pipe_plots.R"), format = "file", deployment = "main"),
   tar_target(
@@ -135,7 +139,8 @@ list(
     {
       # Listed so that the report is rebuilt whenever one of its inputs changes
       list(cell_means, cell_diffs, contrasts, period_means, period_diffs, sens_diffs, d7_diffs,
-           d7_period, coopt_share, m3_summary, m3_sim, tar_tests, tar_test_fast, world_audit)
+           d7_period, coopt_share, m3_summary, m3_sim, tar_tests, tar_test_fast, world_audit,
+           best_ever_holder, killed_given_exits)
       quarto::quarto_render(report_files[1], quiet = TRUE)
       "report.html"
     },
