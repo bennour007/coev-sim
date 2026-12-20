@@ -1,0 +1,410 @@
+---
+title: "Does the market keep the best products?"
+subtitle: "Choice noise, search debt and component co-option in the Frenken–Romagnoli model"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    theme: cosmo
+    embed-resources: true
+    fig-align: center
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+pacman::p_load(targets, tidyverse, gt, ggrepel, scales)
+source("R/pipe_plots.R")
+knitr::opts_chunk$set(dev = "ragg_png", dpi = 150, fig.width = 9, fig.height = 4.2)
+
+# Every result comes from the pipeline store; nothing is simulated here
+cell_means   <- tar_read(cell_means)
+cell_diffs   <- tar_read(cell_diffs)
+contrasts    <- tar_read(contrasts)
+period_means <- tar_read(period_means)
+period_diffs <- tar_read(period_diffs)
+sens_diffs   <- tar_read(sens_diffs)
+d7_diffs     <- tar_read(d7_diffs)
+d7_period    <- tar_read(d7_period)
+coopt_share  <- tar_read(coopt_share)
+m3_summary   <- tar_read(m3_summary)
+m3_sim       <- tar_read(m3_sim)
+suites       <- bind_rows(tar_read(tar_tests), tar_read(tar_test_fast))
+audit        <- tar_read(world_audit)
+
+n_worlds <- max(cell_means$n)
+n_m3     <- n_distinct(m3_sim$world_seed)
+EXP1     <- c("1/F", "0.5", "0.7", "1.0", "mixed")
+EXP2     <- c("30-60-90", "15-60-105", "45-60-75")
+shifts   <- tibble(scenario = factor(EXP2, levels = SCENARIO_ORDER)) |>
+  mutate(shift = str_split(scenario, "-")) |>
+  unnest(shift) |>
+  mutate(shift = as.numeric(shift))
+
+# Formatting helpers for inline numbers
+num <- function(x, d = 2) {
+  str_replace(formatC(round(x, d) + 0, format = "f", digits = d), "^-", "\u2212")
+}
+pick_row <- function(tbl, ...) {
+  out <- filter(tbl, ...)
+  stopifnot(nrow(out) == 1L)
+  out
+}
+avg   <- function(s, m, d = 2, v = "000") num(pick_row(cell_means, scenario == s, metric == m, variant == v)$mean, d)
+with_ci <- function(r, d) str_glue("{num(r$mean, d)} [{num(r$lo, d)}, {num(r$hi, d)}]")
+eff   <- function(s, m, e, d = 3) with_ci(pick_row(contrasts, scenario == s, metric == m, effect == e), d)
+dif   <- function(s, m, v, d = 3) with_ci(pick_row(cell_diffs, scenario == s, metric == m, variant == v), d)
+span  <- function(tbl, d = 2) str_glue("{num(min(tbl$mean), d)} to {num(max(tbl$mean), d)}")
+```
+
+# Summary {.unnumbered}
+
+Frenken and Romagnoli (2026) model firms and products that evolve together: consumers select firms, and sales pay for product search. We ask whether this process keeps the best products, and whether three added mechanisms change the answer. Each result below compares the same `r n_worlds` simulated worlds with and without a mechanism.
+
+1. **The original model often eliminates products that were once among the best, but the surviving leader is rarely far behind the best product still on the market.** Among exiting firms, `r num(100 * min(filter(cell_means, variant == "000", scenario %in% EXP1, metric == "killed_superior_rate")$mean), 0)`–`r num(100 * max(filter(cell_means, variant == "000", scenario %in% EXP1, metric == "killed_superior_rate")$mean), 0)`% had at some point outranked the market leader or ranked in the top quartile (Experiment 1). This is a broad measure without a chance benchmark. The loss shows up against history, not against living rivals.
+2. **Noisy consumer choice has by far the largest effects.** It keeps more firms alive. When demand shifts, it also leaves a better leader at the end (quality gain at T in the 30-60-90 schedule: `r dif("30-60-90", "leader_quality_T", "100")`). The price is lower modularity in most scenarios.
+3. **Search debt barely matters for outcomes.** Most firms borrow, but we detect no systematic effect on modularity or on the quality lost. It does raise the share of exiting firms that had once been superior, in four of the five Experiment 1 regimes.
+4. **Component co-option lowers modularity and buys nothing we can measure.** We find no detectable gain in quality or in incumbent renewal.
+5. **The mechanisms mostly add up.** Few interactions are distinguishable from zero.
+
+These are results from `r n_worlds` worlds per cell, meant for review before a larger run. Three definitions are still open ([Section @sec-open]).
+
+# Model and design
+
+## The baseline
+
+Seven firms start with one product each. A product has components (bits) and seven characteristics; an architecture matrix records which component affects which characteristic. **Modularity** is 0 when every component affects every characteristic and rises as components become more specialised.
+
+Each period:
+
+1. Each of 70 consumers buys the product they value most, if it clears their personal threshold.
+2. Sales add to the firm's resources. A firm with three consecutive periods without sales exits.
+3. Each firm searches for one improvement to the characteristic its customers care about most. Changing an existing component is free. Adding a new component costs one resource per try.
+
+Demand is described by $\beta^{mode}$, the weight a consumer puts on their favourite characteristic. It runs from 1/F (all seven count equally, "flat") to 1 (only the favourite counts, "polarised"). In the *mixed* regime each consumer draws their own value.
+
+## The three mechanisms
+
+| Switch | What changes | Value used | Also tested |
+|:--|:----|:--|:--|
+| **S1** choice noise | Among acceptable products, consumers pick with a random error. At the value used, a product that is better by 0.1 is chosen 90% of the time against one rival. | Δ = 0.1 | 0.05, 0.2 |
+| **S2** search debt | Firms may keep paying for search until they owe D. Sales repay the debt. | D = 3 | 1, 5 |
+| **S3** co-option | Instead of adding a component, a firm may link an existing component that its customers hardly value to the target characteristic. Each firm does this with its own fixed probability. | θ = 1/F | 1/(2F) |
+
+## Experiments
+
+- **Experiment 1:** constant demand, no entry, 30 periods, five demand regimes.
+- **Experiment 2:** demand moves from polarised to flat in three steps (1 → 0.7 → 0.5 → 1/F), three imitating entrants arrive each period, 120 periods. The three schedules are named after the shift periods, such as 30-60-90.
+- **Factorial:** all eight on/off combinations of S1, S2 and S3 in all eight scenarios. A cell code such as `101` means S1 on, S2 off, S3 on; `000` is the original model.
+
+**How to read the estimates.** Every cell uses the same `r n_worlds` random worlds. Differences are taken within a world first, then averaged; brackets are 95% confidence intervals across worlds. They are not corrected for the number of comparisons, so a single interval that just excludes zero is weak evidence.
+
+## Outcome measures
+
+| Measure | Meaning |
+|:---|:------|
+| **Killed-superior rate** | Share of exiting firms that at any time outranked the market leader or ranked in the top quartile. A firm needs to have been superior only once, so this is a broad measure. |
+| **Best-ever killed rate** | Share of worlds where a firm that once ranked first exits. |
+| **Active gap** | Average quality of the best living product minus that of the market leader. |
+| **Historical regret** | Average quality of the best product seen so far minus that of the market leader. Lower is better. |
+| **Incumbent renewal** | Share of pre-shift leaders that still lead, or rank in the top two on quality, at the end of the 10-period window (9 periods after the shift). |
+
+Quality is always measured without choice noise, averaged over all consumers.
+
+# Verification
+
+No simulation runs unless all five test suites pass. The fast C++ engine used here must reproduce the reference R model exactly, including the state of the random number generators.
+
+```{r}
+#| label: tbl-suites
+#| tbl-cap: "Test suites run by the pipeline."
+suites |>
+  mutate(
+    what = case_match(
+      suite,
+      "test_g0.R"   ~ "Original model: replication of the published patterns, random streams, quality measures",
+      "test_s1.R"   ~ "S1: equals the original when off; never buys below the threshold; logit calibration",
+      "test_s2.R"   ~ "S2: equals the original when off; debt limit holds in every firm-period; exit rule",
+      "test_s3.R"   ~ "S3: equals the original when off and under flat tastes; acceptance rate; hand-built cases",
+      "test_fast.R" ~ "C++ engine: identical to the R model in every design variant and in edge cases"
+    ),
+    result = if_else(passed, "Pass", "FAIL")
+  ) |>
+  select(Suite = suite, `What it checks` = what, Assertions = assertions, Result = result) |>
+  gt() |>
+  fmt_integer(Assertions)
+```
+
+```{r}
+#| label: calibration
+#| include: false
+log_of  <- function(s) filter(suites, suite == s)$log[[1]]
+s1_line <- str_subset(log_of("test_s1.R"), "gap = delta = 0.10")
+s1_hit  <- str_extract(s1_line, "(?<=chosen )[0-9.]+")
+s3_line <- str_subset(log_of("test_s3.R"), "max \\|z\\|")
+s3_z    <- str_extract(s3_line, "(?<== )[0-9.]+")
+stopifnot(length(s1_hit) == 1, length(s3_z) == 1, !is.na(s1_hit), !is.na(s3_z))
+```
+
+Two calibration checks matter most for interpretation. With noise at Δ = 0.1, the better of two products is chosen `r s1_hit`% of the time (target 90%). The acceptance rate of co-option matches its theoretical value in all ten bins (largest z-score `r s3_z`). All `r nrow(audit)` integrity checks on the simulated worlds also pass, for example that all eight cells of a world share the same consumers.
+
+**One known gap to the published model.** In Experiment 2 our replication reproduces the shakeouts and the ordering of the schedules, but firm counts differ: about 27 before the first shift and 8 at the end, against roughly 20 and 13.5 in the published Figure 6. We follow the published rules literally and have not resolved this.
+
+# The original model {#sec-baseline}
+
+```{r}
+#| label: fig-regimes
+#| fig-cap: "Original model, Experiment 1. Flatter demand leaves fewer firms. Modularity at period 30 is highest at moderate demand focus (0.5)."
+plot_regime_paths(period_means)
+```
+
+With constant demand, the number of surviving firms at T rises with demand focus, from `r avg("1/F", "n_firms_T", 1)` under flat tastes to `r avg("1.0", "n_firms_T", 1)` under polarised tastes. Modularity at T is highest at 0.5 (`r avg("0.5", "modularity_T", 3)`, against `r avg("1/F", "modularity_T", 3)` under flat and `r avg("1.0", "modularity_T", 3)` under polarised tastes), as in the published model. The mixed regime falls between 0.7 and 1.0 on both.
+
+```{r}
+#| label: fig-audit
+#| fig-cap: "Does the original model keep the best products? Mean and 95% CI by scenario. The best-ever killed rate is 100% in Experiment 2, where hundreds of firms enter and exit, so it carries no information there."
+plot_s0_audit(cell_means, c(EXP1, EXP2))
+```
+
+**The process discards good products but does not settle on a poor one among those left.** The killed-superior rate is `r span(filter(cell_means, variant == "000", metric == "killed_superior_rate"))` across scenarios. Yet the active gap stays small, at most `r num(max(filter(cell_means, variant == "000", metric == "mean_active_gap")$mean), 3)` on a quality scale from 0 to 1. Historical regret at T is larger, up to `r num(max(filter(cell_means, variant == "000", metric == "final_hist_regret")$mean), 3)`: the best product the market ever saw is often gone.
+
+Under polarised demand the market leader need not be best on average, because it serves a niche. The active gap there is partly specialisation, not error.
+
+```{r}
+#| label: fig-exp2
+#| fig-height: 5.4
+#| fig-cap: "Original model, Experiment 2. Each demand shift triggers a shakeout, most visibly the first."
+plot_exp2_paths(period_means, shifts)
+```
+
+# One mechanism at a time
+
+## Overview
+
+```{r}
+#| label: fig-switch
+#| fig-height: 5.6
+#| fig-cap: "Effect of switching on one mechanism. Choice noise moves the most outcomes; debt and co-option move few."
+plot_switch_diffs(cell_diffs, c(EXP1, EXP2),
+                  c("modularity_T", "killed_superior_rate", "final_hist_regret", "renewal_rate"))
+```
+
+```{r}
+#| label: fig-period
+#| fig-height: 5.6
+#| fig-cap: "Experiment 2 over time: difference from the original model in the same world."
+plot_period_diffs(period_diffs, shifts, c("n_firms", "modularity", "hist_regret"))
+```
+
+## S1: choice noise
+
+- **More firms survive.** The gain is `r dif("0.5", "n_firms_T", "100", 1)` firms at demand focus 0.5, and `r dif("30-60-90", "n_firms_T", "100", 1)` in the 30-60-90 schedule. The leader's share falls accordingly.
+- **A better leader when demand shifts.** In Experiment 2, historical regret falls in all three schedules (30-60-90: `r dif("30-60-90", "final_hist_regret", "100")`) and leader quality rises. In Experiment 1 regret falls clearly only under flat demand and at 0.5.
+- **Fewer superior firms are killed, with one exception.** The rate falls in seven of eight scenarios. Under flat tastes it rises (`r dif("1/F", "killed_superior_rate", "100")`).
+- **Lower modularity** at 0.5, 0.7 and in all of Experiment 2.
+- **Less incumbent renewal** in Experiment 2, averaged over the other switches (30-60-90: `r eff("30-60-90", "renewal_rate", "S1")`).
+
+Individual purchases become worse: the share of buyers who pick their own best product falls by `r num(-100 * pick_row(cell_diffs, scenario == "0.5", variant == "100", metric == "choice_accuracy")$mean, 0)` percentage points at focus 0.5. Noise thus hurts each choice while often improving what the market ends up with. A plausible reading is that it keeps more firms searching for longer, but this design does not test that channel directly.
+
+```{r}
+#| label: doses
+#| include: false
+dose_table <- function(prefix, switch, values, base_variant, base_value, label) {
+  sens_diffs |>
+    filter(variant == base_variant | str_starts(variant, prefix)) |>
+    mutate(dose = if_else(variant == base_variant, base_value, values[variant]),
+           switch = switch, dose_label = label) |>
+    (\(d) bind_rows(d, d |> distinct(scenario, metric, switch, dose_label) |>
+                      mutate(dose = 0, mean = 0, lo = 0, hi = 0)))()
+}
+dose_s1 <- dose_table("delta_", "S1", c(delta_0.05 = 0.05, delta_0.20 = 0.2), "100", 0.1,
+                      "Noise level Δ")
+dose_s2 <- dose_table("debt_", "S2", c(debt_1 = 1, debt_5 = 5), "010", 3, "Debt limit D")
+dose_keep <- c("n_firms_T", "modularity_T", "final_hist_regret")
+```
+
+```{r}
+#| label: fig-dose-s1
+#| fig-height: 5.2
+#| fig-cap: "S1: response to the noise level. Firm counts rise steadily with noise."
+plot_dose(dose_s1, dose_keep)
+```
+
+## S2: search debt
+
+```{r}
+#| label: tbl-debt
+#| tbl-cap: "Debt use in Experiment 1 (cell 010), mean number of firms per world out of 7."
+cell_means |>
+  filter(variant == "010", scenario %in% EXP1,
+         metric %in% c("n_used_debt", "n_recovered", "n_rescued")) |>
+  mutate(metric = case_match(metric,
+                             "n_used_debt" ~ "Ever in debt",
+                             "n_recovered" ~ "Sales later cleared the debt",
+                             "n_rescued"   ~ "Ever in debt and alive at T")) |>
+  select(Demand = scenario, metric, mean) |>
+  pivot_wider(names_from = metric, values_from = mean) |>
+  gt() |>
+  fmt_number(where(is.numeric), decimals = 1)
+```
+
+Most firms borrow at some point. Borrowing does not translate into a different market:
+
+- **No detectable effect** on modularity or historical regret at T in any scenario at D = 3. Varying D from 1 to 5 does not change this picture ([@fig-dose-s2]).
+- **Slightly more survivors** under polarised (`r dif("1.0", "n_firms_T", "010", 2)`) and mixed demand.
+- **More once-superior firms among the exits** in four of five Experiment 1 regimes. Debt pays for extra search, so more firms may reach a high rank before they fail.
+
+The last column of [@tbl-debt] counts firms that borrowed and survived. It does not show that debt saved them: the original model keeps almost as many firms. For Experiment 2 we do not report this count, because firms that entered in the last periods cannot have exited yet.
+
+```{r}
+#| label: fig-dose-s2
+#| fig-height: 5.2
+#| fig-cap: "S2: response to the debt limit. Most intervals include zero at every level."
+plot_dose(dose_s2, dose_keep)
+```
+
+## S3: co-option
+
+**Co-option has a price and no visible return.** Averaged over the other switches, it lowers modularity at T in every scenario where it can operate, by up to `r num(max(abs(filter(contrasts, effect == "S3", metric == "modularity_T")$mean)), 3)` (15-60-105: `r eff("15-60-105", "modularity_T", "S3")`). We find no matching gain:
+
+- incumbent renewal does not improve (30-60-90: `r eff("30-60-90", "renewal_rate", "S3")`);
+- historical regret at T does not change (30-60-90: `r eff("30-60-90", "final_hist_regret", "S3")`).
+
+Co-option is impossible under flat tastes, since no component is then less valued than another. Halving the threshold θ leaves no clear effect on these outcomes in the 30-60-90 schedule.
+
+```{r}
+#| label: fig-coopt
+#| fig-height: 3.4
+#| fig-cap: "Co-option share of all paid search tries (cell 001). It rises after the first shift, falls after the second, and ends once tastes are flat."
+plot_coopt_share(coopt_share, shifts)
+```
+
+The design expected co-option to jump after each demand shift. It does so only after the first one. After the second shift its share of tries falls.
+
+Co-option replaces some ordinary additions but does not crowd them out. In 30-60-90, accepted additions change by `r dif("30-60-90", "add_accepted", "001", 1)` per world, from a base of `r avg("30-60-90", "add_accepted", 0)`, while accepted co-options add `r dif("30-60-90", "coopt_accepted", "001", 1)`.
+
+```{r}
+#| label: fig-propensity
+#| fig-height: 3.4
+#| fig-cap: "Are firms that co-opt more likely to survive? Mean co-option probability of surviving firms when entrants draw a new one (redraw) or copy their parent's (inherit)."
+plot_propensity(d7_period, shifts)
+```
+
+Selection does not favour co-option. With inheritance, the mean probability among survivors at T is `r with_ci(pick_row(d7_period, scenario == "30-60-90", variant == "001_inherit", metric == "mean_p_c", t == 120), 3)` in 30-60-90, slightly below the starting mean of 0.5; in the other two schedules the interval includes 0.5. With redrawing, new entrants pull the mean back to 0.5 each period, so that line says little about selection.
+
+# All mechanisms together
+
+```{r}
+#| label: tbl-cells
+#| tbl-cap: "All eight cells at T. Columns show the mean; stars mark a paired difference from 000 whose 95% CI excludes zero. Full intervals are in the appendix."
+cell_tbl <- cell_means |>
+  filter(scenario %in% c("0.5", "1.0", "30-60-90"),
+         metric %in% c("n_firms_T", "modularity_T", "killed_superior_rate", "final_hist_regret")) |>
+  left_join(select(cell_diffs, scenario, variant, metric, d_lo = lo, d_hi = hi),
+            by = c("scenario", "variant", "metric")) |>
+  mutate(star  = if_else(!is.na(d_lo) & (d_lo > 0 | d_hi < 0), "*", ""),
+         digits = if_else(metric == "n_firms_T", 1, 3),
+         text  = str_c(map2_chr(mean, digits, num), star),
+         metric = METRIC_LAB[metric]) |>
+  select(scenario, Cell = variant, metric, text) |>
+  pivot_wider(names_from = metric, values_from = text)
+cell_tbl |>
+  mutate(scenario = str_c("Scenario ", scenario)) |>
+  gt(groupname_col = "scenario") |>
+  cols_align("right", columns = -Cell)
+```
+
+```{r}
+#| label: fig-forest
+#| fig-height: 7
+#| fig-cap: "Main effects and interactions. A main effect averages over the other two switches. An interaction is the change in one switch's effect when the other is on."
+plot_contrasts(contrasts, c("0.5", "1.0", "mixed", "30-60-90"),
+               c("modularity_T", "killed_superior_rate", "final_hist_regret"))
+```
+
+```{r}
+#| label: interactions
+#| include: false
+# Contrasts that are exactly zero in every world (S3 under flat tastes) are excluded
+inter <- contrasts |>
+  filter(str_detect(effect, ":"), se > 0,
+         metric %in% c("n_firms_T", "modularity_T", "killed_superior_rate",
+                       "final_hist_regret", "renewal_rate"))
+n_inter <- nrow(inter)
+n_clear <- sum(inter$lo > 0 | inter$hi < 0)
+```
+
+**The effects mostly add up.** For the five main outcomes, `r n_clear` of `r n_inter` interaction estimates have an interval that excludes zero; about `r num(0.05 * n_inter, 0)` would be expected by chance if none existed. The clearest pattern is that co-option lowers modularity more when choice is noisy, at focus 0.5 and under mixed demand.
+
+```{r}
+#| label: fig-frontier
+#| fig-height: 5.6
+#| fig-cap: "Quality lost against modularity for all eight cells, with 95% CIs. Higher is better on the vertical axis. Scales differ between panels."
+plot_frontier(cell_means, c("0.5", "0.7", "1.0", "mixed", "30-60-90", "45-60-75"))
+```
+
+In Experiment 2 the cells separate into two groups: with noise, the market loses less quality and ends up less modular. Within each group, debt and co-option move the result little on the quality axis. The trade-off is weaker under constant demand and absent under polarised and mixed demand.
+
+# Path dependence (exploratory) {#sec-m3}
+
+Here the starting consumers and firms are fixed, and only the later random events vary: `r n_m3` worlds with 10 replays each. **Leader entropy** is 0 when the same firm always wins and 1 when all seven win equally often. **Survivor overlap** is 1 when the same firms survive in every replay.
+
+```{r}
+#| label: fig-m3
+#| fig-height: 4.6
+#| fig-cap: "Same start, different histories. Higher entropy and lower overlap mean that chance events matter more."
+plot_m3(m3_summary)
+```
+
+The same starting point often leads to different winners: in the original model the most frequent leader wins only `r num(100 * min(filter(m3_summary, variant == "000", metric == "max_leader_prob")$mean), 0)`–`r num(100 * max(filter(m3_summary, variant == "000", metric == "max_leader_prob")$mean), 0)`% of replays, depending on demand. Two cautions apply. Survivor overlap rises mechanically when more firms survive, which inflates it under S1. In the S3 replays the firms' co-option probabilities are drawn anew each time, so that cell does not hold the start fully fixed.
+
+# Open decisions and limits {#sec-open}
+
+**For reviewers to weigh in on:**
+
+1. **Do entrants inherit or redraw their co-option probability?** We see no difference in outcomes (30-60-90 modularity: `r with_ci(pick_row(d7_diffs, scenario == "30-60-90", metric == "modularity_T"), 3)`, inherit minus redraw). Only the inherit rule can reveal selection on the strategy itself.
+2. **Which path-dependence measure should be primary?** Leader entropy is easier to interpret here, because overlap depends on how many firms survive.
+3. **What counts as a firm rescued by debt?** The present count is "borrowed and alive at T". A causal version would compare the same firm with and without debt.
+
+**Limits:**
+
+- `r n_worlds` worlds per cell. Small effects of debt and co-option could be missed: "no detectable effect" means the interval includes zero, not that the effect is zero.
+- The killed-superior rate is broad by construction. With seven firms, the top quartile means the top two, on either of two rankings, at any time. We have no benchmark for how often this would happen if exits were random, so its level says less than its change between cells.
+- The best-ever killed rate is saturated in Experiment 2.
+- Historical regret compares the leader with the best product *in the same cell*, so a mechanism can also change it by changing that best product. We therefore also report leader quality.
+- Intervals are not adjusted for multiple comparisons.
+- Firm counts in Experiment 2 include recent entrants that have not yet had time to exit.
+
+# Appendix: paired differences {.unnumbered}
+
+```{r}
+#| label: tbl-appendix
+#| tbl-cap: "Difference from the original model (cell 000) for every cell, scenario and main outcome: mean and 95% CI."
+cell_diffs |>
+  filter(metric %in% c("n_firms_T", "modularity_T", "leader_quality_T", "killed_superior_rate",
+                       "final_hist_regret", "renewal_rate")) |>
+  mutate(
+    text   = pmap_chr(list(mean, lo, hi, if_else(metric == "n_firms_T", 2, 3)),
+                      \(m, l, h, d) str_glue("{num(m, d)} [{num(l, d)}, {num(h, d)}]")),
+    metric = coalesce(METRIC_LAB[metric], "Leader quality at T"),
+    scenario = factor(scenario, levels = SCENARIO_ORDER)
+  ) |>
+  arrange(scenario, variant) |>
+  select(Scenario = scenario, Cell = variant, metric, text) |>
+  pivot_wider(names_from = metric, values_from = text, values_fill = "–") |>
+  gt() |>
+  opt_interactive(use_filters = TRUE, use_compact_mode = TRUE, page_size_default = 14)
+```
+
+```{r}
+#| label: session
+#| include: false
+gc()
+```

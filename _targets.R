@@ -126,5 +126,19 @@ list(
     bind_rows(filter(exp2_period, variant == "001"), stack_part(d7_sim, "period")) |>
       select(scenario, variant, seed, t, mean_p_c, modularity, n_firms) |>
       summarise_periods()
+  ),
+
+  # ---- 7. Report: reads the tables above with tar_read(), simulates nothing ----
+  tar_target(report_files, c("report.qmd", "R/pipe_plots.R"), format = "file", deployment = "main"),
+  tar_target(
+    report,
+    {
+      # Listed so that the report is rebuilt whenever one of its inputs changes
+      list(cell_means, cell_diffs, contrasts, period_means, period_diffs, sens_diffs, d7_diffs,
+           d7_period, coopt_share, m3_summary, m3_sim, tar_tests, tar_test_fast, world_audit)
+      quarto::quarto_render(report_files[1], quiet = TRUE)
+      "report.html"
+    },
+    format = "file", deployment = "main"
   )
 )
