@@ -9,8 +9,9 @@ BASE_DELTA <- 0.1
 BASE_DEBT  <- 3L
 BASE_THETA <- 1 / 7
 
-# Worlds per dynamic branch. Seeds depend on the batch number only, so "prod"
-# reuses every batch already simulated in "dev".
+# Worlds per dynamic branch in dev mode. Prod uses larger batches (see
+# run_mode_reps()). A world's seed depends only on its position, so the same
+# seed gives the same world in either mode.
 WORLDS_PER_BATCH <- 25L
 SEED_OFFSET      <- 20000L
 
@@ -19,17 +20,19 @@ EXP2_SCENARIOS <- c("30-60-90", "15-60-105", "45-60-75")
 
 #' Number of worlds for the chosen run mode
 run_mode_reps <- function(mode) {
+  # n_reps: worlds per cell of the main experiments (the paper uses 10,000)
+  # n_check: worlds for the review checks, which use slower R-level code
   switch(
     mode,
-    dev  = list(n_reps = 200L, n_m3_worlds = 40L),
-    prod = list(n_reps = 2000L, n_m3_worlds = 200L),
+    dev  = list(n_reps = 200L, n_m3_worlds = 40L, n_check = 200L, per_batch = 25L),
+    prod = list(n_reps = 10000L, n_m3_worlds = 200L, n_check = 2000L, per_batch = 250L),
     stop("CO_EVO_RUN_MODE must be 'dev' or 'prod'.")
   )
 }
 
 #' World seeds of one batch
-batch_seeds <- function(batch) {
-  SEED_OFFSET + (batch - 1L) * WORLDS_PER_BATCH + seq_len(WORLDS_PER_BATCH)
+batch_seeds <- function(batch, per_batch = WORLDS_PER_BATCH) {
+  SEED_OFFSET + (batch - 1L) * per_batch + seq_len(per_batch)
 }
 
 #' The 2 x 2 x 2 factorial cells, labelled S1 S2 S3 ("000" is S0)
@@ -67,15 +70,31 @@ d7_variant <- function() {
 }
 
 #' Cross variants, scenarios and seed batches into one row per branch
-build_grid <- function(variants, scenarios, n_reps) {
-  if (n_reps %% WORLDS_PER_BATCH != 0L) {
-    stop("n_reps must be a multiple of WORLDS_PER_BATCH.")
+build_grid <- function(variants, scenarios, n_reps, per_batch = WORLDS_PER_BATCH) {
+  if (n_reps %% per_batch != 0L) {
+    stop("n_reps must be a multiple of per_batch.")
   }
   tidyr::expand_grid(
-    batch    = seq_len(n_reps %/% WORLDS_PER_BATCH),
+    batch    = seq_len(n_reps %/% per_batch),
     scenario = scenarios,
     variants
-  )
+  ) |>
+    dplyr::mutate(per_batch = as.integer(per_batch))
+}
+
+#' Main experiments: one row per (scenario, seed batch); each branch runs all 8
+#' factorial cells on the same worlds, so paired differences are formed inside it
+build_block_grid <- function(scenarios, n_reps, per_batch = WORLDS_PER_BATCH) {
+  if (n_reps %% per_batch != 0L) {
+    stop("n_reps must be a multiple of per_batch.")
+  }
+  tidyr::expand_grid(batch = seq_len(n_reps %/% per_batch), scenario = scenarios) |>
+    dplyr::mutate(per_batch = as.integer(per_batch))
+}
+
+#' The factorial cells of a block grid, one row per (scenario, batch, cell)
+block_cells <- function(grid) {
+  tidyr::expand_grid(grid, factorial_cells())
 }
 
 #' M-3 grid: one row per (variant, regime, world batch of 10)

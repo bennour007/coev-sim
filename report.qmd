@@ -20,8 +20,9 @@ execute:
 ```{r}
 #| label: setup
 #| include: false
-pacman::p_load(targets, tidyverse, gt, ggrepel, scales)
+pacman::p_load(targets, tidyverse, gt, ggrepel, scales, patchwork)
 source("R/pipe_plots.R")
+source("R/paper_compare.R")
 knitr::opts_chunk$set(dev = "ragg_png", dpi = 150, fig.width = 9, fig.height = 4.2)
 
 # Every result comes from the pipeline store; nothing is simulated here
@@ -40,6 +41,8 @@ suites       <- bind_rows(tar_read(tar_tests), tar_read(tar_test_fast))
 audit        <- tar_read(world_audit)
 best_ever    <- tar_read(best_ever_holder)
 killed_cond  <- tar_read(killed_given_exits)
+scorecard    <- tar_read(scorecard)
+survivors    <- tar_read(survivors)
 
 n_worlds <- max(cell_means$n)
 n_m3     <- n_distinct(m3_sim$world_seed)
@@ -97,7 +100,7 @@ Demand is described by $\beta^{mode}$, the weight a consumer puts on their favou
 | Switch | What changes | Value used | Also tested |
 |:--|:----|:--|:--|
 | **S1** choice noise | Among acceptable products, consumers pick with a random error. At the value used, a product that is better by 0.1 is chosen 90% of the time against one rival. | Δ = 0.1 | 0.05, 0.2 |
-| **S2** search debt | Firms may keep paying for search until they owe D. Sales repay the debt. | D = 3 | 1, 5 |
+| **S2** search debt | A firm without resources may make one search try on credit per period, and never owe more than D. A firm that owes D cannot search until sales repay part of the debt. Sales repay the debt automatically. | D = 3 | 1, 5 |
 | **S3** co-option | Instead of adding a component, a firm may link an existing component that its customers hardly value to the target characteristic. Each firm does this with its own fixed probability. | θ = 1/F | 1/(2F) |
 
 ## Experiments
@@ -157,7 +160,144 @@ stopifnot(length(s1_hit) == 1, length(s3_z) == 1, !is.na(s1_hit), !is.na(s3_z))
 
 Two calibration checks matter most for interpretation. With noise at Δ = 0.1, the better of two products is chosen `r s1_hit`% of the time (target 90%). The acceptance rate of co-option matches its theoretical value in all ten bins (largest z-score `r s3_z`). All `r nrow(audit)` integrity checks on the simulated worlds also pass, for example that all eight cells of a world share the same consumers.
 
-**One known gap to the published model.** In Experiment 2 our replication reproduces the shakeouts and the ordering of the schedules, but firm counts differ: about 27 before the first shift and 8 at the end, against roughly 20 and 13.5 in the published Figure 6. We follow the published rules literally and have not resolved this.
+How closely our original model reproduces the published one is shown figure by figure in [Section @sec-paper].
+
+# Our baseline against the published model {#sec-paper}
+
+```{r}
+#| label: paper-setup
+#| include: false
+sc_ok <- scorecard |> filter(!is.na(ours))
+sc_by_fig <- sc_ok |>
+  mutate(fig = str_sub(figure, 1, 1)) |>
+  summarise(n = n(), hit = sum(match), .by = fig)
+hits <- function(f) with(filter(sc_by_fig, fig == f), str_glue("{hit} of {n}"))
+pub_pt <- function(f, m, s, t_) pick_row(scorecard, figure == f, metric == m, scenario == s, t == t_)
+```
+
+This section puts each published figure (Frenken and Romagnoli 2026, Figures 3 to 7) next to the same figure drawn from our original model (cell `000`), with `r format(n_worlds, big.mark = ",")` worlds per scenario, as in the paper. Our figures copy the paper's layout, panels, time points and line styles, so the two can be compared panel by panel.
+
+**How to read the comparison.** The published values are read by eye from the printed figures, so each carries a reading error, given in the table below. A published point counts as matched when it lies within our 95% confidence interval widened by that reading error. Overall, `r sum(sc_ok$match)` of `r nrow(sc_ok)` published points are matched.
+
+## Experiment 1: constant demand
+
+::: {layout-ncol="2"}
+![Published, Figure 3](seed_papers/figures/m_dtag047f3.jpeg)
+
+```{r}
+#| label: paper-3
+#| fig-width: 5.2
+#| fig-height: 6.1
+#| fig-cap: "Ours, Figure 3"
+paper_figure(period_means, "3")
+```
+:::
+
+Surviving firms and modularity: `r hits("3")` published points matched.
+
+::: {layout-ncol="2"}
+![Published, Figure 4](seed_papers/figures/m_dtag047f4.jpeg)
+
+```{r}
+#| label: paper-4
+#| fig-width: 5.2
+#| fig-height: 6.1
+#| fig-cap: "Ours, Figure 4"
+paper_figure(period_means, "4")
+```
+:::
+
+Resources and components: `r hits("4")` published points matched.
+
+::: {layout-ncol="2"}
+![Published, Figure 5](seed_papers/figures/m_dtag047f5.jpeg)
+
+```{r}
+#| label: paper-5
+#| fig-width: 5.2
+#| fig-height: 6.1
+#| fig-cap: "Ours, Figure 5"
+paper_figure(period_means, "5")
+```
+:::
+
+Search attempts and the pleiotropy of new components: `r hits("5")` published points matched.
+
+## Experiment 2: shifting demand with entry
+
+::: {layout-ncol="2"}
+![Published, Figure 6](seed_papers/figures/m_dtag047f6.jpeg)
+
+```{r}
+#| label: paper-6
+#| fig-width: 5.2
+#| fig-height: 6.1
+#| fig-cap: "Ours, Figure 6"
+paper_figure(period_means, "6")
+```
+:::
+
+Surviving firms and the leader's share: `r hits("6")` published points matched.
+
+::: {layout-ncol="2"}
+![Published, Figure 7](seed_papers/figures/m_dtag047f7.jpeg)
+
+```{r}
+#| label: paper-7
+#| fig-width: 5.2
+#| fig-height: 6.1
+#| fig-cap: "Ours, Figure 7"
+paper_figure(period_means, "7")
+```
+:::
+
+Firms and modularity under the three schedules: `r hits("7")` published points matched.
+
+## Point-by-point scorecard
+
+```{r}
+#| label: tbl-scorecard
+#| tbl-cap: "Published values (read from the figures) against our original model. Match: the published value lies within our 95% CI widened by the reading error."
+fig_lab <- c(`3A` = "Fig 3A, surviving firms", `3B` = "Fig 3B, modularity",
+             `4A` = "Fig 4A, resources per firm", `4B` = "Fig 4B, components",
+             `5A` = "Fig 5A, attempts before success", `5B` = "Fig 5B, new component pleiotropy",
+             `6A` = "Fig 6A, surviving firms (30-60-90)", `6B` = "Fig 6B, leader share % (30-60-90)",
+             `7A` = "Fig 7A, surviving firms", `7B` = "Fig 7B, modularity")
+digits <- function(m) case_when(m %in% c("modularity") ~ 3, m %in% c("resources", "leader_share") ~ 0,
+                                m %in% c("attempts_within") ~ 1, TRUE ~ 2)
+scorecard |>
+  mutate(d = digits(metric),
+         across(c(published, tol, ours, lo, hi, diff), \(x) map2_chr(x, d, num), .names = "{.col}_f"),
+         Published = str_glue("{published_f} ± {tol_f}"),
+         Ours = str_glue("{ours_f} [{lo_f}, {hi_f}]"),
+         Difference = diff_f,
+         Match = if_else(match, "\u2713", "\u2717"),
+         group = fig_lab[figure]) |>
+  select(group, Scenario = scenario, t, Published, Ours, Difference, Match) |>
+  gt(groupname_col = "group") |>
+  cols_align("center", columns = c(t, Match)) |>
+  tab_options(table.font.size = px(13), row_group.font.weight = "bold")
+```
+
+## What a mean firm count hides
+
+```{r}
+#| label: fig-survivors
+#| fig-height: 2.8
+#| fig-cap: "Original model, Experiment 1: share of worlds by the number of surviving firms at period 30. A mean such as the published 1.2 under flat demand could come from one world in five keeping a second firm."
+plot_survivor_distribution(survivors)
+```
+
+## Two other readings of the paper's measures
+
+The paper does not say when firms are counted in a period, or what the leader's market share is a share of. Our code counts living firms after exits and before the period's three entrants arrive, and divides the leader's sales by all units sold. [@fig-readings] adds the two other natural readings: counting after entry, and dividing by all 70 consumers, including those who bought nothing. The hollow points are the published values.
+
+```{r}
+#| label: fig-readings
+#| fig-height: 5.6
+#| fig-cap: "Original model, 30-60-90: two ways to count firms and to measure the leader's share. Hollow points: published Figure 6. Grey lines mark the demand shifts."
+plot_measure_readings(period_means)
+```
 
 # The original model {#sec-baseline}
 
@@ -264,6 +404,16 @@ plot_dose(dose_s1, dose_keep)
 ```
 
 ## S2: search debt
+
+**The rule.** A firm with resources pays for search tries as in the original model. A firm with none may still make one try per period on credit, so its resources fall below zero. It can never owe more than D = 3: a firm at −3 cannot search until sales repay part of the debt. Without the limit, one sale, which resets the exit counter, would let a firm borrow again indefinitely. [@fig-debt-path] follows one firm through these steps.
+
+```{r}
+#| label: fig-debt-path
+#| fig-height: 3.4
+#| fig-cap: "One firm under search debt (cell 010, demand 0.5). Open points: resources after the period's sales; filled points: after search. Each drop below zero is one try on credit."
+debt_path <- tar_read(debt_path)
+plot_debt_example(debt_path)
+```
 
 ```{r}
 #| label: tbl-debt

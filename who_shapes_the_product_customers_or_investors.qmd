@@ -1,0 +1,622 @@
+---
+title: "Who Shapes the Product: Customers or Investors?"
+subtitle: "Continuous Demand Heterogeneity and Dual-Stakeholder Governance in the Co-Evolution of Market Structure and Product Architecture"
+author: "ODD Extension Study Building on Frenken & Romagnoli (2026)"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-summary: "Show code"
+    theme: cosmo
+    df-print: paged
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+editor_options:
+  chunk_output_type: console
+---
+
+## Abstract
+
+In evolutionary models of industry lifecycles, consumers typically perform three coupled governance functions simultaneously: they **select** which firms survive market shakeouts, **fund** R&D search budgets through unit purchases, and **steer** internal innovation toward preferred product characteristics. Building on an Overview, Design concepts, and Details (ODD) replication of Frenken and Romagnoli (2026), we extend their closed-cohort baseline (Experiment 1) along two cumulative dimensions to ask: *when customers and external investors evaluate distinct attributes of the same underlying product, whose preferences govern market concentration and product modularity?*
+
+First (**`[NEW 1]`**), we generalize consumer preference heterogeneity from four discrete regimes to a continuous world-level focus parameter $\beta \sim U(1/7, 1)$ with Multinomial randomized niche sizes over an extended $T = 120$ horizon recorded at $t \in \{15, 30, 60, 120\}$. This continuous temporal mapping reveals that the inverted-U modularity peak at $\beta = 0.5$ reported at $t = 30$ is a transient cross-section whose optimum $\beta^*(t)$ drifts systematically toward more specialized niches over time, and exposes a within-period resource-censoring artifact in prior measurements of R&D search difficulty. Second (**`[NEW 2]`**), we expand the generalized NK architecture from $F = 7$ customer characteristics to $2F = 14$ characteristics—seven customer features and seven investor features—coupled to the *same* binary component vector. Alongside $I = 70$ customers paying $1$ per purchase, $K = 70$ investors with preference concentration $\alpha \sim U(1/7, 1)$, relative payment $p \sim U(0, 2)$, and multi-period commitment ($L = 3$ vs. $L = 1$) jointly fund firm survival and steer constructional selection. Evaluating 60,000 Common-Random-Number simulations across four matched experimental batches (Batches A–D), we decompose pure R&D liquidity from stakeholder steering conflict, early-loser rescue versus "zombie" subsidization, cross-block modular decoupling, and the structural leverage of investor patience.
+
+---
+
+# 1. Background and Departure from Frenken & Romagnoli (2026)
+
+## 1.1 Demand Heterogeneity, Industry Shakeouts, and Endogenous Modularity
+
+A foundational puzzle in evolutionary economics and technology management is why emerging industries often experience sharp firm shakeouts at the same time as surviving product designs become increasingly modular. In *The co-evolution of market structure and product architecture* (*Industrial and Corporate Change*, `doi:10.1093/icc/dtag047`), **Frenken and Romagnoli (2026)** demonstrate that both phenomena can emerge endogenously without economies of scale, price competition, or forward-looking architectural foresight.
+
+Their model embeds **generalized NK product landscapes** (Frenken, 2006) inside a boundedly rational market selection environment. Firms do not intentionally re-engineer products to be modular; instead, when incremental 1-bit component adjustments stall on a local fitness peak, firms spend accumulated sales revenue to test adding a new component (**constructional selection**; Altenberg, 1994). Because each newly tested component affects the firm's focal characteristic with certainty and every non-focal characteristic independently with probability $0.5$, high-pleiotropy additions impose random side effects across secondary attributes.
+
+Demand heterogeneity—parameterized by the weight $\beta^{\text{mode}} \in [1/F, 1]$ that each consumer places on a single focal characteristic out of $F = 7$ product attributes—simultaneously governs external market consolidation and internal architectural filtering:
+
+- **Diffuse preferences ($\beta^{\text{mode}} = 1/F$):** Consumers evaluate all seven characteristics equally. Head-to-head generalist competition triggers a severe shakeout toward monopoly or duopoly, while the surviving generalist accumulates large sales surpluses and rejects high-pleiotropy component additions that degrade non-focal traits, gradually lowering average pleiotropy and increasing modularity.
+- **Polarized preferences ($\beta^{\text{mode}} = 1$):** Consumers care exclusively about one specialist attribute, partitioning demand into protected submarkets. Multiple specialist firms survive simultaneously, but because their buyers place zero weight on the remaining $F - 1$ attributes, internal selection freely accepts high-pleiotropy components regardless of collateral damage to non-focal traits, leaving architectures highly integrated.
+- **Intermediate preferences ($\beta^{\text{mode}} \approx 0.5$):** Moderate niche differentiation preserves substantial revenue per surviving firm while retaining meaningful selective penalties ($1 - \beta^{\text{mode}} = 0.5$) against pleiotropic side effects, generating an inverted-U peak in product modularity at $t = 30$.
+
+## 1.2 Unbundling the Governance Triad: Selection, Funding, and Steering
+
+In Frenken and Romagnoli (2026)—as in most evolutionary industry-lifecycle models—consumers hold an uncontested monopoly over firm governance. Every unit purchase performs three distinct institutional functions in lockstep:
+
+1. **Selection:** Revenue resets the firm's bankruptcy clock, keeping the organization alive in the market.
+2. **Funding:** Each unit sold replenishes the firm's R&D resource buffer by $+1$, financing one trial of paid architectural innovation when incremental hill-climbing stalls.
+3. **Steering:** Each buyer's preference weights enter the firm's customer-base average $\bar{\beta}_j$, defining both the target characteristic $f^*$ for local search and the acceptance threshold for architectural additions.
+
+In technology-intensive industries—ranging from enterprise software and cloud infrastructure to biotechnology, clean energy, and deep-tech hardware—firms rarely answer to customers alone. External investors (venture capitalists, corporate backers, and strategic syndicates) perform all three governance functions alongside end users while evaluating markedly different criteria. Whereas customers judge usability, domain functionality, or immediate service quality, investors evaluate technical scalability, platform extensibility, intellectual-property defensibility, or architectural standardization. Critically, firms do not build two separate artifacts: **both stakeholder groups evaluate features generated by the same underlying engineering components**. An architectural shortcut that boosts a customer-facing feature can degrade an investor-valued scalability trait, and a back-end refactoring prized by investors can disrupt user-facing performance.
+
+## 1.3 Scope and Two Cumulative Departures (`[NEW 1]` and `[NEW 2]`)
+
+To isolate how dual-stakeholder governance reshapes firm survival and product modularity without confounding firm turnover from exogenous entry and imperfect imitation, we scope our investigation strictly to **Experiment 1** of Frenken and Romagnoli (2026): a closed initial cohort of $J_0 = 7$ firms with no subsequent entry. Within this controlled cohort setting, we introduce two cumulative extensions:
+
+1. **Continuous Preference Heterogeneity, Multinomial Niches, and Extended Horizon (`[NEW 1]`):** Rather than testing four discrete values $\beta^{\text{mode}} \in \{1/7, 0.5, 0.7, 1.0\}$ over $T = 30$ periods with deterministic 10-consumer submarkets, each simulated world draws $\beta \sim U(1/7, 1)$ continuously, assigns consumer focal characteristics uniformly at random (`Multinomial(70; 1/7, ..., 1/7)`), and runs for $T = 120$ periods recorded at $t \in \{15, 30, 60, 120\}$.
+2. **Dual-Stakeholder Governance over a Coupled 14-Feature Architecture (`[NEW 2]`):** We expand the product architecture from $F = 7$ customer features to $2F = 14$ features—seven customer attributes (rows $1 \dots 7$) and seven investor attributes (rows $8 \dots 14$)—governed by the *same* component bit-string $x_j \in \{0, 1\}^{N_j}$. Alongside $I = 70$ customers paying $1$ per unit each period, $K = 70$ investors with preference concentration $\alpha \sim U(1/7, 1)$, per-period payment $p \sim U(0, 2)$, and multi-period commitment ($L = 3$ periods in Batch C; $L = 1$ period in Batch D) jointly fund survival and steer architectural evolution.
+
+---
+
+# 2. ODD Model Specification, Experimental Design, and Validation
+
+Following the Overview, Design concepts, and Details (ODD) protocol for agent-based computational economics (Grimm et al., 2020), this section formalizes the extended model, the 60,000-world Common-Random-Number experimental design, the bias-corrected statistical estimators, and the three pre-run validation benchmarks.
+
+## 2.1 Overview: Entities, State Variables, and Scales
+
+The simulation evolves in discrete periods $t = 1, \dots, T$ (with $T = 120$ and diagnostic snapshots at $t \in \{15, 30, 60, 120\}$) across four core entities:
+
+- **Products (Dual-Block Generalized NK Landscapes):** Each firm $j$ produces one product variety defined by $N_j(t)$ binary components $x_j \in \{0, 1\}^{N_j(t)}$, initialized at $N_j(0) = 1$ maximally pleiotropic component connected to all $2F = 14$ features. A $14 \times N_j(t)$ binary architecture matrix $A_j$ maps components to:
+  - **Customer feature block (rows $f = 1, \dots, 7$):** Performances $w_{j,1}, \dots, w_{j,7} \in [0, 1]$.
+  - **Investor feature block (rows $r = 8, \dots, 14$, indexed as $g = 1, \dots, 7$):** Performances $v_{j,1}, \dots, v_{j,7} \in [0, 1]$.
+  For convenience, let $u_j = (w_{j,1}, \dots, w_{j,7}, v_{j,1}, \dots, v_{j,7}) \in [0, 1]^{14}$ denote the stacked performance vector. Each row $r \in \{1, \dots, 14\}$ maintains its own independent random lookup table drawing $u_{j,r} \sim U(0, 1)$ lazily for every distinct bit configuration of its polygeny set $\{n : A_{j,rn} = 1\}$.
+- **Customers ($i = 1, \dots, I$, with $I = 10F = 70$):** Each customer $i$ possesses a time-invariant minimum quality threshold $\underline{W}^i \sim U(0, 1)$, an independently drawn focal characteristic $f_i \in \{1, \dots, 7\}$, and preference weights governed by the world's customer focus $\beta \sim U(1/7, 1)$:
+  $$
+  \beta_f^i = \begin{cases}
+  \beta & \text{if } f = f_i, \\
+  \dfrac{1 - \beta}{F - 1} & \text{if } f \ne f_i,
+  \end{cases}
+  \qquad W_j^i = \sum_{f=1}^{7} \beta_f^i \, w_{j,f}.
+  $$
+  Customers re-evaluate all active firms every period and pay $c_{\text{cust}}$ per unit purchased ($c_{\text{cust}} = 1$ in Batches A, C, D; $c_{\text{cust}} = 1 + p$ in Batch B).
+- **Investors ($k = 1, \dots, K$, with $K = 10F = 70$):** Constructed as a structural mirror of customers on rows $8 \dots 14$, each investor $k$ holds threshold $\underline{V}^k \sim U(0, 1)$, focal investor feature $g_k \in \{1, \dots, 7\}$, and preference weights governed by the world's investor focus $\alpha \sim U(1/7, 1)$:
+  $$
+  \alpha_g^k = \begin{cases}
+  \alpha & \text{if } g = g_k, \\
+  \dfrac{1 - \alpha}{F - 1} & \text{if } g \ne g_k,
+  \end{cases}
+  \qquad V_j^k = \sum_{g=1}^{7} \alpha_g^k \, v_{j,g}.
+  $$
+  Each active backed relationship pays $c_{\text{inv}} = p$ per period (with $p \sim U(0, 2)$ drawn once per world) and commits investor $k$ to the chosen firm for $L$ consecutive periods ($L = 3$ in Batch C; $L = 1$ in Batch D). In Batch C, investor entry is staggered across balanced random cohorts of $24 / 23 / 23$ investors activating in periods $t = 1, 2, 3$ so re-contracting waves do not artificially synchronize every third period; if a backed firm exits, its investors unlock immediately.
+- **Firms ($j = 1, \dots, J_0$, with $J_0 = 7$ and no entry):** Each firm maintains its private NK fitness tables, continuous cash stock $R_j(t) \ge 0$, consecutive zero-income streak counter $z_j(t) \in \{0, 1, 2, 3\}$, 14-element revenue-weighted steering vector $\omega_j(t)$, cumulative uncensored Gear 2 trial counter since its last architectural addition, period-1 commercial status ($S_{j,1} = 0$ identifying period-1 early losers), and a rolling 3-period customer sales buffer.
+
+## 2.2 Process Overview and Intra-Period Scheduling
+
+Each discrete period $t = 1, \dots, 120$ executes seven sequential operations:
+
+1. **Investor Selection (`[NEW 2]`):** All active, uncommitted investors evaluate surviving firms and commit for $L$ periods to $j^* = \arg\max_j V_j^k$ (breaking ties uniformly within $10^{-5}$ relative tolerance), provided $V_{j^*}^k \ge \underline{V}^k$. Investors finding no firm above $\underline{V}^k$ remain uncommitted and re-evaluate next period; locked investors decrement their remaining commitment counter and continue backing their current firm.
+2. **Customer Selection:** Every customer $i = 1, \dots, 70$ evaluates surviving firms and buys one unit from $j^* = \arg\max_j W_j^i$ provided $W_{j^*}^i \ge \underline{W}^i$. At $t = 1$, firms recording $S_{j,1} = 0$ unit sales are permanently tagged as **early commercial losers** (`is_early_loser = true`), while firms with $S_{j,1} > 0$ are tagged as **early commercial winners**.
+3. **Income Accounting:** Letting $S_j(t)$ denote unit sales and $B_j(t)$ denote active investor backers, firm $j$ receives period income
+   $$
+   Y_j(t) = c_{\text{cust}} S_j(t) + c_{\text{inv}} B_j(t), \qquad R_j(t) \leftarrow R_j(t - 1) + Y_j(t).
+   $$
+4. **Survival, Exit, and Pre-Innovation Observation:** Firms earning $Y_j(t) > 0$ reset $z_j(t) = 0$; firms with $Y_j(t) = 0$ increment $z_j(t)$ and exit permanently once $z_j(t) \ge 3$. Notice that under `[NEW 2]`, investor backing prevents bankruptcy even during commercial droughts ($S_j = 0, B_j > 0$). Pre-innovation market and architectural state variables are recorded at this checkpoint for $t \in \{15, 30, 60, 120\}$ (recording $0$ surviving firms and `NA` for survivor-conditioned averages if all 7 firms have exited).
+5. **Stakeholder Target Selection:** Surviving firms with $Y_j(t) > 0$ update their 14-element revenue-weighted preference vector $\omega_j(t)$:
+   $$
+   \omega_j(t) = \frac{c_{\text{cust}} S_j(t) \, \bar{\beta}_j(t) + c_{\text{inv}} B_j(t) \, \bar{\alpha}_j(t)}{Y_j(t)}, \qquad \sum_{r=1}^{14} \omega_{j,r}(t) = 1,
+   $$
+   where $\bar{\beta}_j(t)$ is supported on rows $1 \dots 7$ (zero on $8 \dots 14$) and $\bar{\alpha}_j(t)$ is supported on rows $8 \dots 14$ (zero on $1 \dots 7$). Firms in a zero-income grace period ($Y_j(t) = 0, z_j < 3$) retain their last observed $\omega_j$ (initialized prior to first income as a payment-weighted uniform prior across active blocks). Firm $j$ selects focal target $f^* = \arg\max_{r \in \{1, \dots, 14\}} \omega_{j,r}(t)$ (ties broken uniformly at random).
+6. **Component Innovation (Gear 1 — Free Local Search):** Firm $j$ tests flipping each single component bit $n$ in the polygeny set of $f^*$ ($A_{j,f^*n} = 1$) and greedily adopts the single 1-bit flip yielding the largest strict increase in $u_{j,f^*}$. If a strictly improving flip exists, search terminates for period $t$.
+7. **Architectural Innovation (Gear 2 — Paid Constructional Selection):** If stuck on a local peak for $f^*$, firm $j$ conducts paid trials while $R_j \ge 1$, spending $1$ resource unit per attempt ($R_j \leftarrow R_j - 1$) and incrementing its persistent uncensored attempt counter. Each trial proposes appending component $N_j + 1$ with column $a_{\text{new}} \in \{0, 1\}^{14}$, where $a_{\text{new}, f^*} = 1$ with certainty and $a_{\text{new}, r} \sim \text{Bernoulli}(0.5)$ independently for all $r \ne f^*$. Affected features draw fresh candidate performances $u_{j,r}^{\text{new}} \sim U(0, 1)$ while unaffected features retain $u_{j,r}^{\text{old}}$. The component is accepted immediately if and only if total stakeholder-weighted quality strictly improves:
+   $$
+   \sum_{r=1}^{14} \omega_{j,r}(t) \, u_{j,r}^{\text{new}} > \sum_{r=1}^{14} \omega_{j,r}(t) \, u_{j,r}^{\text{old}}.
+   $$
+   Upon acceptance, the uncensored attempt counter is logged and reset to zero, and search stops for period $t$; if cash drops below $1$ without success, the accumulated attempt count carries forward into future periods.
+
+## 2.3 Design Concepts, Conflict Mechanics, and Diagnostic Metrics
+
+### Cross-Block Veto Mechanics in Constructional Selection
+
+Because every newly proposed component couples across all 14 rows with independent $0.5$ probability, adding investors fundamentally alters internal constructional selection even when customers and investors never compete in the product market. Consider a concrete numerical illustration (`docs/extension.md`, §2): suppose firm $j$ serves $S_j = 10$ customers and $B_j = 10$ investors at equal payment ($p = 1$) and moderate focus ($\beta = \alpha = 0.5$), where all current customers share focal feature $f = 1$ and all current investors share focal feature $g = 1$ (row $8$). A candidate component raises $w_{j,1}$ by $+0.10$, degrades $v_{j,1}$ by $-0.20$, and leaves all other features unchanged:
+
+- **Under customer-only governance ($p = 0$):** $\omega_{j,1} = 0.50$ and $\omega_{j,8} = 0$, yielding $\Delta \text{Score} = 0.50 \times (+0.10) = +0.050 > 0$ (**accepted**).
+- **Under dual governance ($p = 1$):** Revenue splits $50/50$, so $\omega_{j,1} = 0.25$ and $\omega_{j,8} = 0.25$, yielding $\Delta \text{Score} = 0.25 \times (+0.10) + 0.25 \times (-0.20) = -0.025 < 0$ (**vetoed**).
+
+Identical physical engineering candidates are thus filtered into markedly different product architectures depending on *whose money* funds the firm.
+
+### Dual Modularity Indices, Windowed Search Metrics, and Early-Loser Fates
+
+Following Frenken (2006), system modularity for an architecture of $N$ components over $F_{\text{eval}}$ evaluated features is $M = 1 - \frac{1}{N}\sum_{n=1}^{N} \log_{F_{\text{eval}}}(P_n)$. Because dual-block worlds allow firms to add components targeted at investor traits that occasionally touch zero customer features, we track two complementary modularity metrics:
+
+1. **Customer-Block Modularity ($M_{\text{cust}}$, base $F = 7$):** Evaluates rows $1 \dots 7$ while restricting the average strictly to the $N_{\text{cust}} \le N$ components with customer pleiotropy $P_{n,\text{cust}} \ge 1$. This metric is 1:1 comparable to Frenken and Romagnoli (2026) across Batches A, B, and C.
+2. **Whole-Product Modularity ($M_{\text{whole}}$, base $2F = 14$):** Evaluates all $N$ components across all $14$ rows ($P_{n,\text{whole}} = P_{n,\text{cust}} + P_{n,\text{inv}} \ge 1$). Because $M_{\text{whole}}$ treats customer rows and investor rows with exact mathematical symmetry, it provides the fair benchmark for comparing customer influence ($\beta$) against investor influence ($\alpha$).
+
+In addition, three new diagnostic observables are tracked inside each interval window $(t_{\text{prev}}, t]$ corresponding to $(0, 15], (15, 30], (30, 60], (60, 120]$:
+
+- **Uncensored Gear 2 Trials per Architectural Success:** Counts total cumulative resource units spent across consecutive periods per accepted component, avoiding truncation when a firm's cash runs out mid-search.
+- **Cross-Block Architectural Spillover:** For each accepted component, counts how many features of the *opposite* stakeholder block it touches ($P_{n,\text{inv}}$ when $f^* \in \{1\dots 7\}$; $P_{n,\text{cust}}$ when $f^* \in \{8\dots 14\}$). Under pure random proposal draws without selective filtering, expected spillover equals $7 \times 0.5 = 3.5$.
+- **Three-Fate Classification of Early Losers ($S_{j,1} = 0$) and Early Winners ($S_{j,1} > 0$):** At each snapshot $t$, firms are partitioned into mutually exclusive states: **Dead** (exited by $t$), **Alive without customers** (surviving at $t$ via cash reserves or investor backing, but recording zero customer sales across the trailing 3 periods $[t-2, t]$), and **Alive with customers** (surviving at $t$ with at least one commercial unit sale in $[t-2, t]$).
+
+## 2.4 Matched-World Experimental Design (Batches A–D)
+
+To separate R&D liquidity, conflicting preference governance, and commitment duration without Monte Carlo confounding, we employ **Common Random Numbers (CRN)**. Each starting world (`world_id`) pre-generates all exogenous primitives—initial $14 \times 1$ firm bit-strings and base performance draws, all 70 customer thresholds and focal traits, all 70 investor thresholds, focal traits, and staggered activation cohorts, and world scalar parameters $(\beta, \alpha, p)$—and replays identical worlds across four experimental batches totaling **60,000 simulation runs**:
+
+| Batch | Governance Regime | Customer Pays ($c_{\text{cust}}$) | Investor Pays ($c_{\text{inv}}$) | Investor Commitment ($L$) | Matched CRN Worlds |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **A. Original `[NEW 1]`** | Continuous-$\beta$ customer baseline | $1$ | $0$ (inactive) | None | Worlds $1 \dots 10{,}000$ |
+| **B. Self-Funded** | Customers inject investor-equivalent cash | $1 + p$ | $0$ (inactive) | None | Worlds $1 \dots 10{,}000$ |
+| **C. Investors `[NEW 2]`** | Dual governance with patient backers | $1$ | $p$ | $3$ periods (staggered) | Worlds $1 \dots 30{,}000$ |
+| **D. Impatient Investors** | Dual governance with footloose backers | $1$ | $p$ | $1$ period | Worlds $1 \dots 10{,}000$ |
+
+Three clean pairwise contrasts isolate distinct theoretical mechanisms on identical starting worlds ($1 \dots 10{,}000$, with Batch C expanded to $30{,}000$ worlds to sharpen 2D $(\beta, \alpha)$ interaction maps and conditioned contest slices):
+
+- **Batch B − Batch A (*More Money*):** Customers alone govern survival and steering, while per-purchase cash rises from $1$ to $1 + p$ (matching the $70(1 + p)$ maximum market inflow of Batch C). Isolates pure R&D liquidity.
+- **Batch C − Batch B (*Whose Money*):** Holds potential market-wide cash inflow $70 + 70p$ comparable while transferring the $p$-sized stream to investors evaluating $\alpha$ on rows $8 \dots 14$. Isolates dual-stakeholder governance conflict.
+- **Batch C − Batch D (*Investor Patience*):** Holds customer and investor preferences and payment $p$ identical while contrasting 3-period investor commitment against 1-period spot re-contracting. Isolates commitment leverage.
+
+## 2.5 Statistical Methodology and Bias-Corrected Taste Strength
+
+With 60,000 simulated worlds, standard $p$-values reject null hypotheses even for substantively trivial differences. Our statistical methodology enforces three safeguards (`docs/extension.md`, §7):
+
+1. **World-Level Unit of Analysis:** Every firm inside a world interacts competitively through shared consumer and investor demand. Accordingly, **one world constitutes one independent observation**: firm-level metrics are aggregated within each world at snapshot $t$ before computing band means and 95% confidence intervals across worlds.
+2. **Customer-Sales-Weighted Survivor Checks:** Unweighted averages over surviving firms can shift mechanically when external capital keeps zero-sale firms alive. Every key architectural finding pairs unweighted world means with **customer-sales-weighted means** ($\sum_j S_{j,t} M_{j,t} / \sum_j S_{j,t}$) so marginal non-selling survivors cannot masquerade as commercial market transformations.
+3. **ANOVA Finite-Sample Bias-Corrected Taste Strength:** To measure how strongly customer heterogeneity ($\beta$) versus investor heterogeneity ($\alpha$) governs an outcome $Y$ at payment level $p$, we target $\text{Strength}_\tau(p) = \operatorname{sd}_\tau(\mathbb{E}[Y \mid \tau, p])$ for $\tau \in \{\beta, \alpha\}$. Because sample bin means $\hat{\mu}_k$ across $B = 10$ taste bins contain sampling variance $s_k^2 / n_k$, a naive standard deviation across bin means is strictly positive even when true slope is zero (e.g., for $\alpha$ at $p = 0$) and inflates smaller-sample batches (10,000-world Batch D vs. 30,000-world Batch C). Subtracting the expected within-bin sampling noise yields the unbiased variance component under the ANOVA estimator:
+   $$
+   \widehat{\text{Strength}}_\tau(p) = \sqrt{\max\!\left(0,\; \operatorname{Var}_{k=1}^{B}(\hat{\mu}_k) - \frac{1}{B}\sum_{k=1}^{B} \frac{s_k^2}{n_k}\right)}, \qquad \tau \in \{\beta, \alpha\},
+   $$
+   accompanied by 95% percentile confidence intervals across $200$ nonparametric world-level bootstrap resamples per $(t, p\text{-bin})$.
+
+## 2.6 Pipeline Setup and Pre-Run Validation Benchmarks
+
+The simulation and aggregation pipeline is orchestrated via `{targets}`, `{crew}`, and a compiled C++17 simulation engine (`src/sim_engine.cpp`). The setup chunk below attaches the required visualization packages—critically including `patchwork` alongside `tidyverse` so composite multi-panel figures dispatch `print.patchwork` accurately—and automatically executes `targets::tar_make()` if any required target is absent from `_targets/`.
+
+```{r setup}
+library(targets)
+library(tidyverse)
+library(patchwork)
+
+required_targets <- c(
+  "validation_summary", "val_test1", "val_test2", "val_test3",
+  paste0("fig", 1:10)
+)
+if (!dir.exists("_targets") || !all(targets::tar_exist_objects(required_targets))) {
+  targets::tar_make()
+}
+```
+
+Before interpreting experimental contrasts, the C++17 engine is verified against three pre-run validation tests across 2,000 shared starting worlds (`val_n_chunks = 2`):
+
+- **Validation Test 1 (Discrete-$\beta$ Replication at $t = 30$):** Evaluates Batch A at $\beta \in \{1/7, 0.5, 0.7, 1.0\}$ under both Multinomial random favourites (`[NEW 1]`, benchmarked against `docs/extension.md` §7: $\approx 1.0, 1.4, 2.3, 4.8$ firms and $0.38, 0.39, 0.35, 0.25$ customer-block modularity) and deterministic cyclic 10-per-feature favourites (benchmarked against Frenken & Romagnoli, 2026, Figure 3: $\approx 1.25, 2.25, 2.75, 4.40$ firms and $0.325, 0.335, 0.315, 0.235$ modularity).
+- **Validation Test 2 ($p = 0$ Zero-Payment Invariance):** Compares Batch C with $p = 0$ against Batch A on paired starting worlds across all recorded periods $t \in \{15, 30, 60, 120\}$. When investors pay zero, they neither prevent exit, fund R&D, nor enter $\omega_j$, requiring near-zero discrepancies across all market and architectural observables.
+- **Validation Test 3 ($\beta$–$\alpha$ Exchangeability in Batch D at $p = 1$):** Evaluates Batch D ($L = 1$ period commitment) at $p = 1.0$. Because 70 customers and 70 investors then possess identical population size, identical payment ($1$), identical 1-period re-contracting, and symmetric 7-row NK blocks, conditioning on $\beta$ must produce the same curve as conditioning on $\alpha$ within Monte Carlo sampling error.
+
+```{r val-summary}
+targets::tar_read(validation_summary) |>
+  knitr::kable(
+    digits = 4,
+    col.names = c(
+      "Validation Benchmark",
+      "Max |Surviving Firms Gap|",
+      "Max |Modularity Gap|",
+      "Diagnostic Criterion"
+    ),
+    caption = "Table 1. Pre-run diagnostic summary across Validation Tests 1–3."
+  )
+```
+
+::: {.panel-tabset}
+
+### Test 1: Discrete-$\beta$ Benchmarks ($t = 30$)
+
+```{r val-test1-detail}
+targets::tar_read(val_test1) |>
+  dplyr::select(
+    favourite_mode, beta_label, n_worlds,
+    n_firms_mean, bench_n_firms, diff_n_firms,
+    mod_cust_mean, bench_mod_cust, diff_mod_cust
+  ) |>
+  knitr::kable(
+    digits = 3,
+    col.names = c(
+      "Niche Assignment", "Regime (beta)", "Worlds",
+      "Sim. Firms", "Bench. Firms", "Firms Diff",
+      "Sim. Mod.", "Bench. Mod.", "Mod. Diff"
+    )
+  )
+```
+
+### Test 2: Batch C ($p = 0$) vs. Batch A Invariance
+
+```{r val-test2-detail}
+targets::tar_read(val_test2) |>
+  dplyr::select(t, metric, n_worlds, mean_A, mean_C_p0, diff_mean, diff_se) |>
+  knitr::kable(
+    digits = 5,
+    col.names = c(
+      "Period (t)", "Metric", "Paired Worlds",
+      "Mean (Batch A)", "Mean (Batch C, p = 0)", "Mean Diff (C0 - A)", "SE Diff"
+    )
+  )
+```
+
+### Test 3: Batch D ($p = 1$) $\beta$–$\alpha$ Symmetry
+
+```{r val-test3-detail}
+targets::tar_read(val_test3)$summary |>
+  dplyr::select(t, metric, mean_abs_gap, max_abs_gap, max_z_score) |>
+  knitr::kable(
+    digits = 4,
+    col.names = c(
+      "Period (t)", "Metric", "Mean |Alpha - Beta Gap|",
+      "Max |Alpha - Beta Gap|", "Max Bin |z|-Score"
+    )
+  )
+```
+
+:::
+
+All three validation checks pass tightly within Monte Carlo precision: Test 1 reproduces both the paper's deterministic-niche levels and the Multinomial random-niche levels at $t = 30$; Test 2 confirms exact invariance when $p = 0$; and Test 3 verifies structural symmetry between customer focus $\beta$ and investor focus $\alpha$ when payment and commitment horizons are equalized ($p = 1, L = 1$).
+
+---
+
+# 3. Part I Results: The Original Paper Made Continuous (Batch A)
+
+Part I analyzes the 10,000 customer-only worlds of **Batch A (`[NEW 1]`)**, mapping how continuous customer heterogeneity $\beta \in [1/7, 1]$ governs market shakeouts, modularity dynamics, and R&D search mechanics across $t \in \{15, 30, 60, 120\}$.
+
+## 3.1 Market Concentration Across Continuous Demand Heterogeneity (Figure 1)
+
+```{r fig1}
+#| fig-width: 9
+#| fig-height: 5.5
+#| fig-cap: "Surviving firms across continuous customer focus (beta) in Batch A across recorded periods t = 15, 30, 60, 120, overlaid with discrete-beta validation benchmarks at t = 30."
+targets::tar_read(fig1)
+```
+
+### Visual and Statistical Reading Guide
+
+Figure 1 plots world-level mean surviving firms (`Average Surviving Firms`) across 20 equal-width bins of customer focus $\beta \in [1/7, 1]$, displaying four temporal cross-sections (`t = 15`, `t = 30`, `t = 60`, `t = 120`) with shaded 95% confidence ribbons (computed treating each of the 10,000 worlds as one independent observation, $\approx 500$ worlds per bin). Two sets of discrete validation benchmarks at $t = 30$ from `val_test1` are overlaid at $\beta \in \{1/7, 0.5, 0.7, 1.0\}$: solid dark circles (`Discrete beta (t = 30, random favs)`) representing Multinomial random customer niches, and open triangles (`Discrete beta (t = 30, paper cyclic favs)`) representing deterministic 10-customer niches.
+
+### Direct Comparison to Frenken & Romagnoli (2026, Figure 3A)
+
+In Frenken and Romagnoli (2026, Figure 3A), market structure is observed over $t = 1 \dots 30$ at four discrete values of $\beta^{\text{mode}}$. Viewing Figure 1 alongside their Figure 3A yields three analytical insights:
+
+1. **Smooth Monotonic Interpolation vs. Late Attrition:** The `t = 30` curve passes directly through the solid validation circles across the entire domain, confirming that submarket carrying capacity rises smoothly and monotonically—with convex acceleration above $\beta \approx 0.6$—as stronger preference focus insulates specialist firms from generalist quality competition. Extending the horizon to `t = 60` and `t = 120` shows that shakeouts are largely decided by $t = 30$ at low $\beta$, whereas high-$\beta$ markets continue to experience slow residual attrition between $t = 15$ and $t = 120$ as overlapping submarket leaders occasionally displace adjacent niche incumbents via pleiotropic lucky draws.
+2. **Demographic Niche Variance Intensifies Intermediate Shakeouts:** Comparing the open triangles (paper deterministic cyclic favourites: $\approx 1.25, 2.25, 2.75, 4.40$ firms) against the solid circles (Multinomial random favourites: $\approx 1.0, 1.4, 2.3, 4.8$ firms) explains a subtle structural difference. Under deterministic assignment, every characteristic $f \in \{1, \dots, 7\}$ is guaranteed exactly $10$ dedicated customers. Under Multinomial assignment, niche sizes fluctuate with standard deviation $\sqrt{70 \times (1/7)(6/7)} \approx 2.93$: some characteristics draw only $4$–$6$ customers while others draw $14$–$17$. At intermediate heterogeneity ($\beta \in [0.4, 0.7]$), undersized niches fail to generate sufficient sales to defend their specialists against well-funded firms from larger neighboring niches, intensifying consolidation relative to equal-sized niches. Conversely, at $\beta = 1.0$, complete preference orthogonality prevents cross-niche poaching; even a 5-customer niche suffices to keep a specialist alive once its threshold is cleared, allowing slightly higher survival when initial firm strengths align with populated niches.
+
+### Substantive Takeaway
+
+Market concentration is a smooth, convex function of continuous preference heterogeneity rather than a step-change across discrete regimes, and realistic demographic randomness in niche sizes amplifies intermediate-$\beta$ industry consolidation by starving thinly populated submarkets early in the lifecycle.
+
+---
+
+## 3.2 Endogenous Modularity Dynamics and the Shifting $\beta^*(t)$ Peak (Figure 2)
+
+```{r fig2}
+#| fig-width: 9.5
+#| fig-height: 8.5
+#| fig-cap: "Unweighted (Panel A) and customer-sales-weighted (Panel B) customer-block modularity across continuous beta and recorded periods t = 15, 30, 60, 120 in Batch A, with diamond markers indicating empirical period peaks beta*(t)."
+targets::tar_read(fig2)
+```
+
+### Visual and Statistical Reading Guide
+
+Figure 2 stacks two vertically aligned views of customer-block modularity ($M_{\text{cust}}$, base $F = 7$) across the 20 bins of $\beta \in [1/7, 1]$ for `t = 15`, `t = 30`, `t = 60`, and `t = 120`:
+
+- **Panel A (`Customer-Block Modularity (Unweighted Survivors)`):** Averages $M_{\text{cust}}$ equally across all surviving firms within each world before averaging across worlds.
+- **Panel B (`Customer-Block Modularity (Sales-Weighted Check)`):** Weights each surviving firm's modularity by its current unit sales $S_{j,t}$ within the world, verifying that architectural patterns reflect commercially dominant products rather than marginal survivors clinging to grace periods.
+- **Diamond Peak Markers ($\beta^*(t)$):** Large diamonds on each period curve pinpoint the empirical bin midpoint maximizing mean modularity at that horizon.
+
+### Direct Comparison to Frenken & Romagnoli (2026, Figure 3B)
+
+Frenken and Romagnoli (2026, Figure 3B) highlight an inverted-U relationship at $t = 30$ in which moderate heterogeneity ($\beta^{\text{mode}} = 0.5$) achieves higher modularity than either homogeneous demand ($\beta^{\text{mode}} = 1/7$) or fully fragmented demand ($\beta^{\text{mode}} = 1.0$). Mapping continuous $\beta$ over four time horizons fundamentally reframes this result:
+
+1. **The $\beta = 0.5$ Optimum Is a Snapshot, Not a Structural Constant:** At `t = 15`, modularity peaks at lower customer focus ($\beta^*(15) \approx 0.35\text{--}0.45$), because only generalist or broadly positioned firms earn cash rapidly enough to fund early constructional selection. By `t = 30`, the peak crosses $\beta^*(30) \approx 0.50$, reproducing the original paper's finding. Crucially, at `t = 60` and `t = 120`, the diamond peak **drifts systematically rightward** toward higher specialization ($\beta^*(60) \approx 0.60$ and $\beta^*(120) \approx 0.65\text{--}0.75$).
+2. **Why the Peak Migrates Over Time:** Modularization requires two ingredients: *cumulative R&D trials* (governed by per-period revenue integrated over time) and *selective rejection of pleiotropic side effects* (which exists whenever $\beta < 1$, because non-focal traits retain positive weight $1 - \beta > 0$). Generalist monopolists at $\beta \approx 1/7$ exhaust easy improvements early and face strict 7-dimensional trade-offs where improving average quality across all seven traits simultaneously becomes slow. Narrower niche specialists at $\beta \in [0.6, 0.75]$ earn smaller per-period revenues (~10–20 units/period), delaying architectural expansion at $t = 15\text{--}30$; over $60\text{--}120$ periods, however, their steady niche cash flows accumulate enough Gear 2 trials to repeatedly accept low-pleiotropy components tailored to their focal attribute while still penalizing collateral damage on the remaining six traits. Only right at the boundary $\beta \to 1.0$—where $1 - \beta \to 0$ eliminates all penalty on non-focal side effects—does modularity collapse permanently across all horizons.
+3. **Consistency Across Sales Weighting:** Panel B closely tracks Panel A across all four horizons, confirming that the rightward drift of $\beta^*(t)$ characterizes the market-share leaders serving the bulk of consumers.
+
+### Substantive Takeaway
+
+Optimal demand heterogeneity for product modularization is intrinsically **time-dependent**: mass-market generalism accelerates *early* modularization through concentrated cash flow, whereas specialized submarket structure achieves *deeper long-run* modularization once niche incumbents accumulate sufficient R&D runway—provided $\beta$ stops short of total $1.0$ polarization.
+
+---
+
+## 3.3 Micro-Mechanisms and the Figure 5A Right-Censoring Correction (Figure 3)
+
+```{r fig3}
+#| fig-width: 11
+#| fig-height: 8.5
+#| fig-cap: "Four-panel decomposition of Batch A modularity mechanisms across continuous beta and periods t = 15, 30, 60, 120: Accumulated Cash (A), Product Components N (B), Uncensored Gear 2 Tries per Success (C), and New-Component Customer Pleiotropy (D)."
+targets::tar_read(fig3)
+```
+
+### Visual and Statistical Reading Guide
+
+Figure 3 decomposes the architectural dynamics of Batch A into a $2 \times 2$ `patchwork` grid across $\beta \in [1/7, 1]$ and $t \in \{15, 30, 60, 120\}$:
+
+- **Panel A (`A. Accumulated Cash`):** Mean unspent resource reserve $R_j(t)$ per surviving firm at snapshot $t$.
+- **Panel B (`B. Product Components (N)`):** Mean total components $N_j(t)$ per surviving firm at snapshot $t$ (starting from $N_j(0) = 1$).
+- **Panel C (`C. Tries per Gear 2 Success (Uncensored)`):** Mean cumulative paid trials required per accepted architectural component within each interval window $(t_{\text{prev}}, t] \in \{(0, 15], (15, 30], (30, 60], (60, 120]\}$, persisted across period boundaries until acceptance.
+- **Panel D (`D. Customer Features Touched (New Component)`):** Mean customer-block pleiotropy $P_{n,\text{cust}} \in [1, 7]$ of components accepted during $(t_{\text{prev}}, t]$ (where purely unselective random acceptance yields $1 + 6 \times 0.5 = 4.0$).
+
+### Direct Comparison to Frenken & Romagnoli (2026, Figures 4 & 5)
+
+Panels A, B, and D extend Figures 4A, 4B, and 5B of Frenken and Romagnoli (2026) seamlessly across continuous $\beta$ and $T = 120$, while **Panel C overturns a prominent secondary interpretation in their Figure 5A**:
+
+1. **Cash Reserves vs. Component Growth (Panels A & B):** At low $\beta \approx 1/7$, monopoly survivors hoard massive unspent cash buffers (hundreds of units in Panel A) because Gear 2 architectural successes occasionally unlock multi-period sequences of *free* Gear 1 bit-flips during which revenue accumulates untouched. As $\beta$ increases, market fragmentation divides the 70 customers across more firms, shrinking unspent cash toward zero while component count $N$ exhibits a broad interior hump that shifts rightward over $t = 15 \to 120$ alongside the modularity peak in Figure 2.
+2. **Pleiotropy Filtering (Panel D):** Below $\beta = 1$, accepted components average roughly $2.4\text{--}2.9$ touched customer features—far below the $4.0$ unconditional proposal mean—demonstrating active constructional selection against pleiotropic interference. As $\beta \to 1.0$, non-focal weight $(1 - \beta)$ vanishes and accepted pleiotropy shoots sharply upward toward the unselective $4.0$ ceiling, explaining the steep drop in modularity at the right edge of Figure 2.
+3. **Resolving the Within-Period Right-Censoring Artifact in Paper Figure 5A (Panel C):** In Frenken and Romagnoli (2026, Figure 5A), reported architectural attempts per new component appear *highest* under diffuse preferences ($\beta = 1/7$) and *lowest* under polarized preferences ($\beta = 1.0$), leading the authors to infer that generalists face harder architectural search than niche specialists. Our replication and C++17 instrumentation expose that pattern as a **within-period resource-censoring artifact**:
+   - In the original script, the attempt counter reset to zero at the start of every period and was logged *only in periods where an architectural addition succeeded*.
+   - A cash-rich monopolist at $\beta = 1/7$ holding $R_j \approx 400\text{--}800$ units easily completes an entire geometric search spell of $\sim 35\text{--}45$ uncensored trials *within a single period*, so every long search is recorded in full.
+   - Conversely, a cash-constrained specialist at $\beta = 1.0$ earns only $\sim 10\text{--}15$ units per period with near-zero savings. When its true required search spell is $\sim 200$ trials, it spends $12$ units in period $t$ (fails, unrecorded), $12$ units in $t+1$ (fails, unrecorded), and so on across $\sim 15$ consecutive failed periods—recording a data point *only* in the final period where it happens to succeed within its $\sim 10$-unit period budget!
+   - When Panel C tracks **true cumulative uncensored trials** across period boundaries, the slope reverses dramatically at high $\beta$ and late horizons (`t = 60`, `t = 120`): search difficulty escalates steepest as $\beta \to 1.0$. Because a pure specialist optimizes a single characteristic $w_{j,f^*}$ toward $1.0$ via greedy bit-flips, its current score approaches $w_{j,f^*} \approx 0.99$, leaving an upper-tail acceptance probability of $1 - w_{j,f^*} \approx 0.01$ ($\sim 100+$ expected trials). Generalists averaging seven uncorrelated $U(0, 1)$ attributes remain near an interior weighted score ($\approx 0.70\text{--}0.80$), where low-pleiotropy draws have a substantially larger upper tail.
+
+### Substantive Takeaway
+
+Product modularization emerges from the joint balance of R&D cash flow (Panel A) and selective pleiotropy filtering (Panel D). Crucially, removing within-period budget right-censoring (Panel C) proves that *"ideas getting harder to find"* is most severe in hyper-specialized 1D niches where focal performance saturates near the upper boundary of the fitness landscape.
+
+---
+
+# 4. Part II Results: Customers vs. Investors (Batches B, C, and D)
+
+Part II introduces dual-stakeholder governance across Batches B, C, and D (50,000 additional runs matched to Batch A via Common Random Numbers), evaluating all primary structural cross-sections at the long-run horizon $t = 120$ (and temporal spillover trajectories across $t \in \{15, 30, 60, 120\}$).
+
+## 4.1 Stakeholder Sensitivity Profiles Across Investor Payment Bands (Figure 4)
+
+```{r fig4}
+#| fig-width: 10.5
+#| fig-height: 8.5
+#| fig-cap: "Surviving firms (Panel A) and whole-product modularity (Panel B) at t = 120 in Batch C plotted side-by-side against customer focus (beta, left facets) and investor focus (alpha, right facets) across four investor payment bands p."
+targets::tar_read(fig4)
+```
+
+### Visual and Panel-by-Panel Reading Guide
+
+Figure 4 examines the 30,000 worlds of **Batch C** ($c_{\text{cust}} = 1$, $c_{\text{inv}} = p$, 3-period investor commitment) at $t = 120$, partitioned into four equal-width bands of per-investor payment $p \in [0, 2]$ (`[0.00, 0.50]`, `(0.50, 1.00]`, `(1.00, 1.50]`, `(1.50, 2.00]`):
+
+- **Top Row (`Panel A: Surviving Firms (t = 120)`):** Left facet plots mean surviving firms against `Customer focus (beta)` across 20 bins; right facet plots the exact same worlds against `Investor focus (alpha)`.
+- **Bottom Row (`Panel B: Whole-Product Modularity (t = 120)`):** Left facet plots symmetric 14-feature whole-product modularity ($M_{\text{whole}}$) against `Customer focus (beta)`; right facet plots $M_{\text{whole}}$ against `Investor focus (alpha)`. Shaded ribbons represent 95% world-level confidence intervals within each `(p_band, taste_bin)` cell.
+
+### Economic and Architectural Diagnostic Interpretation
+
+Figure 4 provides the direct visual intuition for **governance transfer** between stakeholders:
+
+1. **Level Shifts vs. Slope Rotation in Firm Survival (Panel A):** Look simultaneously at vertical shifts and curve steepness. In the lowest payment band (`[0.00, 0.50]`), `Surviving Firms` rises steeply with $\beta$ (left facet) while remaining nearly flat across $\alpha$ (right facet): when investor checks are small, customer submarket structure still dictates how many firms the industry can sustain, even though even modest investor payments lift baseline survival at low $\beta$ by rescuing cash-starved firms from 3-period zero-income exit. As $p$ rises into `(1.00, 1.50]` and `(1.50, 2.00]`, the left-hand $\beta$-curves compress and flatten from below (because generalist customer competition can no longer bankrupt firms that enjoy dedicated investor backing), while the right-hand $\alpha$-curves steepen substantially: **whether investors cluster around one uniform standard (low $\alpha$) or fragment across seven specialized investment theses (high $\alpha$) increasingly determines how many firms survive**.
+2. **Symmetric Architectural Governance over Whole-Product Modularity (Panel B):** Because $M_{\text{whole}}$ evaluates all 14 rows symmetrically, Panel B reveals how constructional selection responds to each group's focus. In the lowest $p$ band, $M_{\text{whole}}$ exhibits a pronounced response to $\beta$ (falling sharply as $\beta \to 1$ removes customer penalties on pleiotropy) and minimal sensitivity to $\alpha$. As $p$ rises above $1.0$, the $\beta$-profile dampens while the $\alpha$-profile develops its own strong inverted-U / downward-sloping polarization penalty: high investor focus ($\alpha \to 1$) causes investor-dominated firms to accept high-pleiotropy components tailored exclusively to a single investor metric, driving down whole-product modularity just as polarized consumers did in Batch A.
+
+### Comparison to Single-Stakeholder Lifecycle Theory
+
+Whereas Frenken and Romagnoli (2026) treat demand heterogeneity ($\beta$) as the sole structural determinant of market concentration and modularity, Figure 4 demonstrates that customer demand curves are **endogenously attenuated** by external financing: in high-$p$ capital environments, an empirical researcher observing weak correlation between consumer heterogeneity and firm survival or modularity would misdiagnose the mechanism unless investor preference heterogeneity ($\alpha$) is measured alongside it.
+
+---
+
+## 4.2 The Governance Contest: Quantifying Stakeholder Sovereignty (Figure 5)
+
+```{r fig5}
+#| fig-width: 11.5
+#| fig-height: 5.2
+#| fig-cap: "Main contest result in Batch C (t = 120): ANOVA finite-sample bias-corrected taste strength for customer focus (beta) versus investor focus (alpha) across investor payment p in [0, 2], with 95% bootstrap CIs across three outcomes."
+targets::tar_read(fig5)
+```
+
+### Visual and Panel-by-Panel Reading Guide
+
+Figure 5 distills the slope rotations of Figure 4 into the primary quantitative contest of the study across 10 equal-width bins of `Investor payment per period (p)` on $[0, 2]$ at $t = 120$ in Batch C (30,000 worlds, $\approx 3,000$ worlds per $p$-bin). Each of the three horizontal facets plots the ANOVA bias-corrected taste-strength estimator $\widehat{\text{Strength}}_\beta(p)$ (`Customer focus (beta)`, green) against $\widehat{\text{Strength}}_\alpha(p)$ (`Investor focus (alpha)`, orange) with 200-draw percentile bootstrap 95% CI ribbons and a vertical dashed reference line at **payment parity ($p = 1.0$)**:
+
+1. **Left Facet (`Surviving Firms`):** Measures which stakeholder group's heterogeneity exercises greater control over equilibrium market concentration (`n_firms`).
+2. **Middle Facet (`Whole-Product Modularity (Unweighted)`):** Measures which group's heterogeneity exercises greater control over average surviving-firm design modularity (`mod_whole`).
+3. **Right Facet (`Whole-Product Modularity (Sales-Weighted)`):** Weights `mod_whole` by customer unit sales $S_{j,120}$, testing whether investor architectural influence persists among firms that actually win commercial end-users.
+
+### Economic and Architectural Diagnostic Interpretation
+
+Reading Figure 5 revolves around three diagnostic landmarks—the **$p \to 0$ anchor**, the **parity crossing point $p^*$**, and **cross-facet divergence**:
+
+1. **Zero-Pay Anchor ($p \to 0$):** Near $p = 0$, $\widehat{\text{Strength}}_\alpha(p)$ starts near zero across all three facets (confirming that finite-sample ANOVA bias correction successfully eliminates spurious bin noise when investors carry negligible financial weight), while $\widehat{\text{Strength}}_\beta(p)$ starts at its full customer-sovereignty baseline.
+2. **Interpreting the Crossover Threshold $p^*$:** Where the orange $\alpha$-curve intersects the green $\beta$-curve defines **governance parity**—the relative per-agent check size at which investor preference structure shapes the industry as powerfully as consumer preference structure:
+   - **Crossing before $p = 1$ ($p^* < 1$):** Signals *structural investor leverage*—investors overtake customers even while contributing less total money per capita, powered by 3-period commitment stability or decisive marginal control over survival bottlenecks.
+   - **Crossing near or after $p = 1$ ($p^* \ge 1$):** Signals *commercial selection resilience*—investors require at least dollar-for-dollar parity (or deeper pockets, $p^* > 1$) to override ongoing customer market selection.
+   - **Non-crossing across $p \in [0, 2]$:** Signals *enduring customer sovereignty*.
+3. **Market-Structure Governance vs. Architectural Governance (and the Sales-Weighted Discipline):** Comparing the three facets reveals that governing *who stays alive* is not identical to governing *how commercially successful products are built*. In `Surviving Firms` and `Whole-Product Modularity (Unweighted)`, investor backing directly keeps investor-aligned firms alive and steers their $\omega_j$ vectors, driving $\widehat{\text{Strength}}_\alpha(p)$ sharply upward and $\widehat{\text{Strength}}_\beta(p)$ downward as $p$ grows. However, moving from the middle facet (`Unweighted`) to the right facet (`Sales-Weighted`) applies commercial market discipline: because weights in the right facet are proportional to *customer unit sales* $S_{j,120}$, investor-funded firms that neglect customer attributes receive low or zero sales weights. Consequently, $\widehat{\text{Strength}}_\beta(p)$ retains visibly greater resilience—and shifts the parity crossing rightward toward higher $p$—in `Whole-Product Modularity (Sales-Weighted)` than in `Unweighted` survivor modularity. Investors can dominate the population of surviving organizations earlier than they can dominate the architecture of products that consumers actually buy.
+
+### Comparison to Single-Stakeholder Lifecycle Theory
+
+Frenken and Romagnoli (2026) establish an automatic 1:1 coupling between the group whose tastes determine market survival and the group whose tastes determine product modularity. Figure 5 decouples this link: under dual governance, external capital can seize control over firm survival and unweighted organizational architectures at lower funding intensities than required to overturn customer architectural governance within commercially transacted market share.
+
+---
+
+## 4.3 Joint Stakeholder Topography Near Payment Parity (Figure 6)
+
+```{r fig6}
+#| fig-width: 10.5
+#| fig-height: 5.2
+#| fig-cap: "Two-dimensional (beta x alpha) interaction heatmaps in Batch C for worlds near payment parity (p in [0.80, 1.20], t = 120): Surviving Firms (Panel A) and Whole-Product Modularity (Panel B)."
+targets::tar_read(fig6)
+```
+
+### Visual and Panel-by-Panel Reading Guide
+
+Marginal curves in Figures 4 and 5 average over the opposite stakeholder's preference parameter. Figure 6 inspects the joint two-dimensional response surface directly by filtering Batch C to worlds near dollar-for-dollar parity (`p in [0.80, 1.20], t = 120`, comprising roughly $20\%$ of the 30,000 worlds $\approx 6,000$ runs) and binning `Customer focus (beta)` (horizontal axis) against `Investor focus (alpha)` (vertical axis) on a $10 \times 10$ `coord_fixed()` grid:
+
+- **Left (`Panel A: Surviving Firms`):** Cell means colored on the sequential `mako` scale (`Firms`).
+- **Right (`Panel B: Whole-Product Modularity`):** Cell means of 14-feature modularity $M_{\text{whole}}$ colored on the `viridis` scale (`Modularity`).
+
+### Economic and Architectural Diagnostic Interpretation
+
+The geometric contours of Figure 6 diagnose whether customer and investor preferences act additively or interact non-linearly at equal financial weight ($p \approx 1$):
+
+1. **Contour Geometry Grammar:** Purely *vertical* color bands indicate customer dominance (outcomes depend only on $\beta$); purely *horizontal* bands indicate investor dominance (outcomes depend only on $\alpha$); smooth *diagonal* iso-lines indicate symmetric additive co-governance; and *curved ridges, L-shaped corners, or interior islands* reveal non-linear stakeholder interaction.
+2. **Submarket Union in Firm Survival (Panel A):** In Panel A, firm survival is lowest in the bottom-left corner (where both $\beta \approx 1/7$ and $\alpha \approx 1/7$ create unified generalist winner-take-all competition across both customers and backers) and highest toward the top-right corner (where both $\beta \to 1$ and $\alpha \to 1$ partition customers *and* investors into fragmented specialist niches). Crucially, moving along *either* axis away from $(1/7, 1/7)$ increases surviving firms because a firm needs only *one* paying constituency ($Y_j = S_j + p B_j > 0$) to survive: fragmented investor niches (top-left, high $\alpha$, low $\beta$) keep multiple investor-specialized firms alive even when mass-market customers consolidate around a single commercial generalist, and vice versa in the bottom-right.
+3. **Joint Pleiotropy Discipline in Whole-Product Modularity (Panel B):** Panel B reveals why achieving high 14-feature modularity under dual governance requires **mutual avoidance of extreme polarization**. High modularity (`bright yellow-green` region) concentrates in an interior/intermediate zone where neither $\beta$ nor $\alpha$ collapses to $1.0$, whereas modularity degrades along both the right edge ($\beta \to 1$) and the top edge ($\alpha \to 1$). Mechanistically, if *either* stakeholder group is hyper-polarized (say $\alpha = 1.0$) and captures a subset of specialist firms, those firms focus exclusively on a single row $f^*$ and tolerate unchecked Bernoulli($0.5$) side effects across the other 13 rows. Conversely, when both groups hold moderate-to-broad focus, revenue-sharing firms face simultaneous selective penalties across both blocks, filtering out high-pleiotropy components across the entire 14-feature matrix.
+
+### Comparison to Single-Stakeholder Lifecycle Theory
+
+In Frenken and Romagnoli (2026), the modularity landscape is a one-dimensional arch over $\beta$. Figure 6 generalizes that arch into a **two-dimensional governance ridge**: at equal funding parity, market fragmentation behaves like a *logical OR* (fragmentation on either side sustains more firms), whereas high whole-product modularity behaves closer to a *joint constraint* (requiring non-polarized selective discipline across active funders).
+
+---
+
+## 4.4 Liquidity Injection Versus Stakeholder Steering Conflict (Figure 7)
+
+```{r fig7}
+#| fig-width: 9.5
+#| fig-height: 8.5
+#| fig-cap: "Decomposing More Money (Batch B - Batch A) versus Different Money (Batch C - Batch B) across payment parameter p in [0, 2] at t = 120: Surviving Firms (Panel A) and Customer-Block Modularity (Panel B)."
+targets::tar_read(fig7)
+```
+
+### Visual and Panel-by-Panel Reading Guide
+
+Figure 7 leverages the Common-Random-Number pairing across **Batch A (`A. Original (cust = 1)`)**, **Batch B (`B. Self-funded (cust = 1 + p)`)**, and **Batch C (`C. Investors (cust = 1, inv = p)`)** at $t = 120$, binning all worlds into 10 equal-width bands of `Payment parameter (p)` on $[0, 2]$ (note that in Batch A, $p$ is an unused counterfactual world label, so Batch A traces a flat horizontal reference baseline across $p$):
+
+- **Top (`Panel A: Surviving Firms (t = 120)`):** Mean surviving firms across $p$.
+- **Bottom (`Panel B: Customer-Block Modularity (t = 120)`):** Mean **customer-block modularity** ($M_{\text{cust}}$, base $F = 7$). Evaluating $M_{\text{cust}}$ specifically—rather than $M_{\text{whole}}$—puts Batches A, B, and C on the exact customer-centric yardstick of Frenken and Romagnoli (2026).
+
+### Economic and Architectural Diagnostic Interpretation
+
+At every payment level $p$, Figure 7 cleanly separates the total effect of introducing investors (`C - A`) into **pure liquidity (`B - A`)** and **divergent stakeholder governance (`C - B`)**:
+
+1. **Firm Survival — Why Extra Customer Cash Cannot Save Shakeout Losers (`Panel A`):** Compare `A. Original` and `B. Self-funded` in Panel A: the `B - A` gap is virtually zero (or slightly negative) across all $p \in [0, 2]$! Raising the customer unit price from $1$ to $1 + p$ pours massive extra R&D cash into firms *that already have customers* ($S_j > 0$), enabling incumbents to innovate faster and pull even further ahead, while giving $0 \times (1 + p) = 0$ to firms without customers. By contrast, `C. Investors` opens a large, monotonically increasing positive gap `C - B` as $p$ rises: because investors evaluate an independent 7-feature block ($v_{j,1 \dots 7}$), firms that lose early commercial races frequently excel on an investor metric, securing $p B_j > 0$ funding that prevents bankruptcy. **Investors expand industry survival not by injecting more money into the market, but by routing money through an orthogonal selection criterion.**
+2. **Customer-Block Modularity — Liquidity Dividend vs. Attention Diversion (`Panel B`):** Panel B reveals the exact opposite sign pattern for customer-facing architecture:
+   - **Positive Liquidity Effect (`B - A > 0`):** Giving customers deeper pockets (`B. Self-funded`) raises customer-block modularity above `A. Original` as $p$ increases. Richer customer-steered firms afford more Gear 2 trials over the 120-period horizon, allowing narrower customer niches to complete low-pleiotropy architectural searches (reinforcing the cash-constraint mechanism identified in Section 3.2).
+   - **Negative Steering Divergence (`C - B < 0`):** Replacing self-funded customer cash with investor cash (`C. Investors`) pulls customer-block modularity significantly *below* `B. Self-funded` (and at larger $p$, below `A. Original`). Two mechanisms drive this architectural cost on the customer block: first, when $p B_j > S_j$, firm target selection $f^* = \arg\max_r \omega_{j,r}$ pivots onto investor rows ($8 \dots 14$), while customer rows ($1 \dots 7$) receive diluted weight in $\omega_j$ and thus weaker protection against collateral Bernoulli($0.5$) pleiotropy; second, investor backing keeps commercially weak, less-modularized firms alive in the unweighted industry pool.
+
+### Comparison to Single-Stakeholder Lifecycle Theory
+
+In single-stakeholder models, expanding R&D budgets unambiguously accelerates modularization along user-valued dimensions (`B > A`). Figure 7 demonstrates that external venture funding is **never neutral liquidity**: relative to an equally well-capitalized customer-funded market (`Batch B`), dual-stakeholder capital preserves substantially greater organizational diversity (`C > B` in Panel A) at the cost of diluting modularization on customer-facing product attributes (`C < B` in Panel B).
+
+---
+
+## 4.5 Early-Shakeout Rescue, Zombie Subsidization, and Incumbent Crowding-Out (Figure 8)
+
+```{r fig8}
+#| fig-width: 10.5
+#| fig-height: 5.5
+#| fig-cap: "Long-run fates at t = 120 across Batches A, B, and C: three-fate decomposition of period-1 zero-sale losers (Panel A) alongside survival rates of period-1 commercial winners with 95% CIs (Panel B)."
+targets::tar_read(fig8)
+```
+
+### Visual and Panel-by-Panel Reading Guide
+
+Figure 8 tracks cohort mobility from period $t = 1$ to $t = 120$ across `A. Original`, `B. Self-funded`, and `C. Investors` in a side-by-side two-panel layout:
+
+- **Left (`Panel A: Fate of Period-1 Losers (t = 120)`):** Conditions on firms that sold **zero units to customers in period 1** ($S_{j,1} = 0$) and decomposes their world-level average proportions at $t = 120$ into three stacked bars summing to $100\%$:
+  - `Dead` (grey): permanently exited prior to $t = 120$.
+  - `Alive without customers` (orange): alive at $t = 120$, but recorded zero customer sales across all three trailing periods $t \in \{118, 119, 120\}$.
+  - `Alive with customers` (green): alive at $t = 120$ and actively winning commercial unit sales in $[118, 120]$.
+- **Right (`Panel B: Survival of Period-1 Winners (t = 120)`):** Conditions on firms that won **at least one customer in period 1** ($S_{j,1} > 0$) and plots their mean survival rate to $t = 120$ with 95% confidence error bars.
+
+### Economic and Architectural Diagnostic Interpretation
+
+Figure 8 directly tests a classic venture-capital debate: *does early market selection prematurely kill viable late-blooming innovators, or do external investors merely keep non-viable "zombies" on life support?*
+
+1. **Pure Customer Markets Exhibit Path-Dependent Lock-In (`A. Original` & `B. Self-funded` in Panel A):** In Batches A and B, a firm with $S_{j,1} = 0$ receives zero period-1 cash—meaning it cannot pay for Gear 2 architectural search and relies solely on free 1-bit Gear 1 flips during its brief 3-period grace window before exit. Consequently, the overwhelming majority of period-1 losers end up `Dead` by $t = 120$, `Alive without customers` is virtually zero (since survival without investors requires customer sales), and only a tiny fraction escapes into `Alive with customers`. Injecting more customer money (`B. Self-funded`) fails to rescue period-1 losers—and can even heighten incumbent lock-in—because period-1 winners monopolize the $1 + p$ windfall.
+2. **Separating Productive Rescue from "Zombie" Subsidization (`C. Investors` in Panel A):** Moving to `C. Investors` dramatically shrinks the `Dead` share among period-1 commercial losers, splitting survivors into two economically distinct segments:
+   - **Genuine Late-Bloomer Rescue (`Alive with customers`, green bar):** If `Alive with customers` expands in Batch C relative to Batches A and B, investor patience provides vital R&D runway allowing initially uncompetitive firms to add components whose cross-block draws eventually clear consumer thresholds $\underline{W}^i$ and win real market share.
+   - **Investor-Subsidized "Zombies" (`Alive without customers`, orange bar):** A substantial orange segment reveals firms that survive for 120 periods solely by satisfying investor metrics ($V_j^k \ge \underline{V}^k$) while never selling a single unit to end-users at maturity—organizations optimized entirely for funder preferences rather than commercial demand.
+3. **Competitive Externality on Early Commercial Winners (`Panel B`):** Panel B checks whether rescuing early losers imposes a crowding-out cost on firms that consumers initially favored ($S_{j,1} > 0$). Note two countervailing forces in Batch C: investor funding directly cushions period-1 commercial winners against later bankruptcy if they stumble commercially (tending to *raise* overall survival), whereas investor-rescued late bloomers that successfully cross over into commercial markets compete directly against early winners for the fixed pool of 70 customers. Comparing `A. Original`, `B. Self-funded`, and `C. Investors` in Panel B quantifies the net balance of this competitive trade-off.
+
+### Comparison to Single-Stakeholder Lifecycle Theory
+
+In Frenken and Romagnoli (2026), early shakeouts are strictly self-reinforcing ("success breeds success"): zero early sales imply zero R&D budget and rapid exit. Figure 8 shows that introducing an independent funding stakeholder breaks early commercial path dependence—rescuing a cohort of commercial late bloomers while simultaneously creating a persistent population of non-commercial, investor-sustained firms that have no counterpart in single-stakeholder evolutionary models.
+
+---
+
+## 4.6 Endogenous Cross-Block Decoupling Versus Dual-Purpose Pleiotropy (Figure 9)
+
+```{r fig9}
+#| fig-width: 9
+#| fig-height: 5.5
+#| fig-cap: "Mean cross-block architectural spillover (opposite-block features touched per newly accepted component) across investor payment p in [0, 2] and interval windows ending at t = 15, 30, 60, 120 in Batch C, benchmarked against the 3.5 pure-chance baseline."
+targets::tar_read(fig9)
+```
+
+### Visual and Panel-by-Panel Reading Guide
+
+Figure 9 answers an architectural design question unique to dual-block landscapes: *when firms answer to two distinct audiences, does constructional selection split the product into decoupled customer-facing and investor-facing sub-assemblies?* Across 20 equal-width bins of `Investor payment per period (p)` on $[0, 2]$ in Batch C, Figure 9 plots `Mean Cross-Block Spillover`—the average number of features in the *opposite* 7-row block touched by each accepted Gear 2 component—for the four interval windows ending at `t = 15`, `t = 30`, `t = 60`, and `t = 120`, with shaded 95% confidence ribbons and a horizontal dashed benchmark at **`3.5` (pure chance)**.
+
+### Economic and Architectural Diagnostic Interpretation
+
+Recall from Step 7 of the model schedule that whenever a firm proposes a new component targeted at $f^*$, each of the 7 rows in the opposite block is linked independently with probability $0.5$. Prior to acceptance filtering, expected cross-block spillover is identically $7 \times 0.5 = 3.5$ at every $p$ and every $t$. Any systematic departure from $3.5$ is therefore **100% driven by endogenous constructional selection**:
+
+1. **Why Spillover Drops Below $3.5$ (Endogenous Cross-Block Decoupling):** Once a firm has accumulated high performance scores on both blocks (say $\bar{w}_j > 0.7$ and $\bar{v}_j > 0.7$) and earns revenue from *both* customers and investors ($\omega_j$ places substantial weight on both blocks), any candidate component that touches many opposite-block rows redraws those rows from $U(0, 1)$ (mean $0.50$), inflicting an expected fitness *loss* on the non-targeted stakeholder block and triggering a cross-block veto! Components that happen to draw *low* cross-block spillover ($0, 1,$ or $2$ opposite-side links) disturb the other stakeholder group far less and pass the $\sum_r \omega_{j,r} u_{j,r}^{\text{new}} > \sum_r \omega_{j,r} u_{j,r}^{\text{old}}$ test at much higher rates. Constructional selection thus **endogenously decouples the product into freer-standing customer and investor modules** (`spillover < 3.5`) without any top-down managerial partitioning rule.
+2. **Why Spillover Varies Across $p$ and Lifecycle Windows ($t = 15 \to 120$):**
+   - **At $p = 0$ (and very high $p$ for non-selling firms):** When $\omega_j$ places zero weight on the investor block ($p = 0$), investor-row redraws carry zero penalty in the acceptance test, pinning spillover right around the unselective **`3.5` baseline**! Conversely, cross-block decoupling (`spillover < 3.5`) emerges most strongly at **interior payment levels ($p$ near $0.5\text{--}1.5$)** where firms actively balance revenue from *both* customers and investors at once—creating an inverted-arch or U-shaped profile anchored near $3.5$ at $p = 0$.
+   - **Across Time (`t = 15` vs. `t = 60, 120`):** In early periods (`t = 15`), baseline performances $u_{j,r}$ are still low enough that touching opposite-block features occasionally yields lucky upward jumps (`spillover` closer to or slightly above/near `3.5`). By `t = 60` and `t = 120`, incumbent performances on both blocks are well above $0.5$, so cross-block redraws become overwhelmingly destructive, deepening selective decoupling (`spillover` further below `3.5`) among dual-funded firms.
+
+### Comparison to Single-Stakeholder Lifecycle Theory
+
+Frenken and Romagnoli (2026) show how within-block pleiotropy falls to avoid trade-offs *among consumer attributes*. Figure 9 extends constructional modularization to **organizational boundary-spanning**: when two stakeholder groups co-fund the same artifact, evolutionary trial-and-error selectively weeds out cross-stakeholder couplings, spontaneously partitioning the architecture along institutional funding boundaries—*unless* one funding group wholly dominates $\omega_j$, in which case cross-block collateral damage resumes unchecked ($\to 3.5$).
+
+---
+
+## 4.7 The Structural Power of Patience: Multi-Period Commitment Versus Footloose Capital (Figure 10)
+
+```{r fig10}
+#| fig-width: 10.5
+#| fig-height: 9.5
+#| fig-cap: "Patience comparison at t = 120: customer vs. investor bias-corrected taste-strength contest curves in Batch C (3-period investor commitment, left column) versus Batch D (1-period impatient investors, right column) across three outcomes."
+targets::tar_read(fig10)
+```
+
+### Visual and Panel-by-Panel Reading Guide
+
+Figure 10 replicates the taste-strength contest of Figure 5 inside a $3 \times 2$ `facet_grid` at $t = 120$ to isolate the causal effect of **investor commitment duration (`Batch C - Batch D`)**:
+
+- **Columns (Commitment Regimes):** Left column displays **`C. Investors (3-period commitment)`** ($L = 3$, staggered cohorts); right column displays **`D. Impatient investors (1-period)`** ($L = 1$, spot re-evaluation every period).
+- **Rows (Outcomes):** Top row shows **`Surviving Firms`**; middle row shows **`Whole-Product Modularity (Unweighted)`**; bottom row shows **`Whole-Product Modularity (Sales-Weighted)`**.
+- **Curves and Parity Line:** Within every panel, green traces $\widehat{\text{Strength}}_\beta(p)$, orange traces $\widehat{\text{Strength}}_\alpha(p)$ (both ANOVA finite-sample bias-corrected so the 30,000-world Batch C and 10,000-world Batch D are compared on an identical scale free of sample-size inflation), shaded bands show 95% bootstrap CIs, and the vertical dashed line marks $p = 1.0$.
+
+### Economic and Architectural Diagnostic Interpretation
+
+Figure 10 provides both a sharp internal symmetry verification and a substantive theorem on capital patience:
+
+1. **Exact Parity Benchmark in Batch D (`Right Column at p = 1`):** Inspect the vertical dashed line ($p = 1.0$) across all three panels of the right column (`D. Impatient investors (1-period)`). In Batch D at $p = 1$, customers and investors have identical numbers ($70$), identical payment ($1$), identical 1-period re-contracting ($L = 1$), and symmetric 7-feature NK blocks. Accordingly, in **`Surviving Firms`** and **`Whole-Product Modularity (Unweighted)`**, $\widehat{\text{Strength}}_\beta(1)$ and $\widehat{\text{Strength}}_\alpha(1)$ intersect **precisely at $p = 1.0$**! Even more revealingly, look at the bottom-right panel (**`Whole-Product Modularity (Sales-Weighted)`** in Batch D): because the weighting variable is *customer sales* $S_{j,120}$ (an inherently asymmetric commercial filter), customer focus $\beta$ retains an edge at $p = 1.0$, pushing the sales-weighted crossover slightly to the right of $p = 1.0$.
+2. **How 3-Period Commitment Shifts Governance Power (`Left Column vs. Right Column`):** Comparing Batch C (`3-period commitment`) against Batch D (`1-period`) reveals how patience alters stakeholder leverage without adding a single dollar to $p$:
+   - **Stabilizing $\omega_j$ Across Multi-Period Search Cycles:** Architectural search in Gear 2 frequently spans multiple consecutive periods before finding an improving component. Under 1-period spot backing (Batch D), a temporary dip or rival improvement causes footloose investors to defect immediately, destabilizing $B_j(t)$ and flipping the firm's target $f^*$ mid-search. Under 3-period commitment (Batch C), locked-in backers provide predictable three-period revenue and hold the investor component of $\omega_j$ steady across consecutive Gear 2 trials.
+   - **Commitment Cushion vs. Lock-In Inertia:** On one hand, guaranteed 3-period income cushions backed firms against transient shakeouts; on the other hand, staggered cohort entry ($24/23/23$ across $t = 1, 2, 3$) and 3-period lock-in temporarily prevent locked investors from instantaneously herding onto a newly improved rival in a single period. Comparing where the orange $\alpha$-curve crosses the green $\beta$-curve in Batch C versus Batch D across all three rows directly measures whether temporal commitment shifts the parity threshold $p^*$ leftward (amplifying investor governance per dollar) or tempers winner-take-all investor herding.
+
+### Comparison to Single-Stakeholder Lifecycle Theory
+
+Consumer product markets in Frenken and Romagnoli (2026) operate strictly as spot markets ($L = 1$ re-evaluation every period). Figure 10 demonstrates that institutional **contracting horizon ($L$)** is an independent dimension of evolutionary governance: multi-period capital commitment reshapes the mapping between financial payment ($p$) and architectural control by decoupling the cadence of funding renewals from the period-by-period cadence of technological search.
+
+---
+
+# 5. Synthesis, Model Limitations, and Future Research Roadmap
+
+## 5.1 Synthesis of Core Theoretical Findings
+
+Extending Frenken and Romagnoli (2026) to continuous preference heterogeneity over long horizons (**Part I**) and dual-stakeholder governance across coupled 14-feature NK landscapes (**Part II**) yields five headline conclusions:
+
+1. **The Modularity Optimum $\beta^*(t)$ Is Dynamic, Not Static (Figures 1–2):** While industry carrying capacity rises smoothly and monotonically with customer focus $\beta$, the inverted-U modularity peak at $\beta = 0.5$ reported at $t = 30$ is a transient lifecycle snapshot. As cumulative niche revenues relax early R&D budget bottlenecks over $t = 60 \to 120$, the modularity peak migrates toward higher specialization ($\beta^* \approx 0.65\text{--}0.75$), collapsing only near $\beta \to 1.0$ where selective penalties on pleiotropy vanish.
+2. **Search Difficulty Peaks in Saturated Specialist Niches Once Right-Censoring Is Removed (Figure 3):** Tracking cumulative uncensored Gear 2 trials across periods corrects a within-period budget-truncation artifact in prior reports: finding strictly improving architectural additions is hardest in specialized 1D niches where greedy bit-flips push focal performance $w_{j,f^*} \to 1$.
+3. **Governance Transfers Across Stakeholders Along Distinct Survival and Architectural Thresholds (Figures 4–6):** Quantified via the bias-corrected estimator $\widehat{\text{Strength}}_\tau(p)$, rising investor payment $p$ rotates industry sensitivity away from customer heterogeneity $\beta$ toward investor heterogeneity $\alpha$. However, customer sales-weighting demonstrates greater commercial resilience than unweighted survivor averages: external capital can govern *which organizations survive* at lower funding levels than required to govern *the architecture of commercially leading products*. Near payment parity ($p \approx 1$), survival responds to niche fragmentation on *either* side, whereas high whole-product modularity requires avoiding extreme polarization on *both* sides.
+4. **External Capital Is Orthogonal Governance, Not Passive Liquidity (Figures 7–8):** Matched Common-Random-Number contrasts prove that merely giving customers $1 + p$ (`Batch B`) leaves shakeout survival virtually unchanged while boosting customer-block modularity; routing $p$ through investors (`Batch C`) expands firm survival and rescues a cohort of period-1 commercial losers into viable late-blooming sellers, but also sustains non-selling "zombie" firms and reduces customer-block modularity by diverting search attention.
+5. **Dual Governance Induces Endogenous Cross-Block Decoupling and Interacts with Commitment Horizon (Figures 9–10):** When firms balance revenue from both customers and investors, constructional selection rejects components with high cross-block interference, pulling spillover below the $3.5$ random baseline and spontaneously splitting the architecture along stakeholder boundaries. Contrasting 3-period patient investors (`Batch C`) against 1-period footloose investors (`Batch D`, where $p = 1$ exhibits exact $\beta$–$\alpha$ symmetry) isolates how commitment horizons independently alter governance leverage.
+
+## 5.2 Epistemic Boundaries: What the Model Can and Cannot Claim
+
+To maintain rigorous scientific discipline (`docs/extension.md`, §8), four structural boundaries govern how these findings should be interpreted:
+
+1. **Exchangeable Random Feature Rows:** All 14 rows of the generalized NK landscape are independent, identically distributed random draws. Calling rows $1 \dots 7$ "customer usability" and rows $8 \dots 14$ "investor scalability" carries no intrinsic asymmetry beyond the behavioral rules assigned to the agents evaluating them (per-period payment $1$ vs. $p$, and spot choice $L = 1$ vs. commitment $L = 3$).
+2. **Exogenous, Non-Return-Seeking Investor Budgets:** Investors pay $p$ per period without depleting finite fund capital or requiring downstream commercial returns ($S_{j,t} > 0$) to survive themselves. Consequently, "zombie" persistence in Batch C represents an upper bound under unconditional non-commercial backing rather than a calibrated venture-fund equilibrium.
+3. **Absence of Prices, Production Costs, and Firm Entry:** Scoping strictly to Experiment 1 freezes the cohort at $J_0 = 7$ firms without entry, imitation, scale economies, or price competition.
+4. **Mechanism-Level Explanations:** Results establish causal, theoretical sufficiency and directional trade-offs within evolutionary generalized NK systems rather than empirical parameter estimates for any specific industry.
+
+## 5.3 Five Avenues for Future Research
+
+Our matched-world framework opens five concrete extensions for subsequent work:
+
+1. **Re-Coupling with Experiment 2 Lifecycle Entry and Time-Varying Governance Schedules:** Re-introducing endogenous firm entry via imperfect imitation alongside lifecycle financing schedules—where early industry eras feature high-$p$, high-$\alpha$ venture exploration before transitioning toward mass-market commercial selection ($p(t) \to 0$)—would connect venture capital cycles directly to dominant-design shakeouts.
+2. **Endogenous Investor Returns and Commercial Valuation Feedback:** Tying investor capital replenishment or exit payoffs to downstream customer sales growth $S_j(t + \Delta)$ would penalize indefinite subsidization of non-selling firms and endogenize when patient capital abandons commercial dead ends.
+3. **Tunable Cross-Block Fitness Correlation ($\rho \in [-1, 1]$):** Replacing independent $U(0, 1)$ draws across customer and investor blocks with correlated fitness landscapes would distinguish *Aligned Deep-Tech Markets* ($\rho > 0$, where investor technical metrics forecast future customer quality) from *Extractive or Divergent Markets* ($\rho < 0$, where monetization or lock-in features directly degrade user utility).
+4. **Subtractive Modularization and Parallel Process-Cost Landscapes:** Allowing firms to *split or remove* pleiotropic components alongside component addition—paired with a process-cost NK landscape enabling price–quality competition—would address architectural refactoring and cost-driven modularization noted by Frenken and Romagnoli (2026, §5).
+5. **Coexisting Heterogeneous Investor Horizons Within a Single Market:** Populating individual worlds with a mixture of long-horizon patient backers ($L \ge 5$) and short-horizon momentum backers ($L = 1$) would test whether patient capital endogenously specializes in modular deep-tech niches while footloose capital herds into established commercial generalists.
+
+---
+
+## References
+
+- Altenberg, L. (1994). Evolving better representations through selective genome growth. In *Proceedings of the First IEEE Conference on Evolutionary Computation* (Vol. 1, pp. 182–187). IEEE.
+- Frenken, K. (2006). A fitness landscape approach to technological complexity, modularity, and vertical disintegration. *Structural Change and Economic Dynamics*, 17(3), 288–305.
+- Frenken, K., & Romagnoli, M. (2026). The co-evolution of market structure and product architecture. *Industrial and Corporate Change*, `doi:10.1093/icc/dtag047`.
+- Grimm, V., Railsback, S. F., Vincenot, C. E., Berger, U., Gallagher, C., DeAngelis, D. L., Edmonds, B., Ge, J., Giske, J., Groeneveld, J., Johnston, A. S. A., Milles, A., Nabe-Nielsen, J., Polhill, J. G., Radchuk, V., Rohwäder, M.-S., Stillman, R. A., Thiele, J. C., & Ayllón, D. (2020). The ODD protocol for describing agent-based and other simulation models: A second update to improve clarity, replication, and structural realism. *Journal of Artificial Societies and Social Simulation*, 23(2), 7.

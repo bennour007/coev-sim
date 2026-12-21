@@ -272,8 +272,14 @@ InnoResult innovate(Firm &fm, const Config &cfg, Stream *rng) {
     return r;
   }
 
-  // Paid architectural search
-  while (fm.resources > -cfg.D) {
+  // Paid architectural search (S2, D-4 revised 2026-12-21): tries are paid
+  // while R > 0; at R <= 0 one try on credit per period, never below -D
+  bool credit_used = false;
+  while (true) {
+    if (fm.resources <= 0) {
+      if (credit_used || fm.resources <= -cfg.D) break;
+      credit_used = true;
+    }
     fm.resources--;
     fm.min_resources = std::min(fm.min_resources, fm.resources);
     fm.attempts_cur++;

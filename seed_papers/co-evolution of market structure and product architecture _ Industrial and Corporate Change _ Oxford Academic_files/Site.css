@@ -1,0 +1,35 @@
+ /*SITE SPECIFIC CSS*/
+
+.featurePanel {
+	background-color: #D83431;
+}
+.navbar {
+	background-color: #a01b19;
+}
+.journal-bg {
+	background-color: #D83431;
+}
+.journal-header .journal-logo {
+	width: 500px;
+}
+.journal-header .society-logo {
+	width: 150px;
+}
+.journal-footer.journal-bg {
+	background-color: #a01b19;
+}
+img.journal-footer-affiliations-logo {
+	width: 350px;
+}
+#cloudCMS .panels .widget-dynamic-title::after, #cloudCMS .panels .widgetHead h2::after, #cloudCMS .rowHead h2::after{
+	background-color: #D83431;
+}
+#cloudCMS .row:nth-child(4):not(.rowForRelatedTitles) {
+	background-color: #D83431;
+}
+#cloudCMS .row:nth-child(4):not(.rowForRelatedTitles) .rowHead h2 {
+	color: #ffffff;
+}
+#cloudCMS .row:nth-child(4):not(.rowForRelatedTitles) .rowHead h2::after {
+	background-color: #ffffff;
+}

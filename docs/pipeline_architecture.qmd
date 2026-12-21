@@ -1,0 +1,356 @@
+---
+title: "Pipeline architecture"
+subtitle: "How the co-evolution simulations are built, verified, run and summarised"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    embed-resources: true
+    theme: cosmo
+    mermaid:
+      theme: neutral
+execute:
+  echo: false
+---
+
+This document describes every part of the pipeline that produces `report.html`: the model code and how it is layered, how randomness is controlled, how the experiment is laid out, how {targets} schedules the work, what is checked before anything is simulated, how results are reduced, and what makes a target rerun. File and function names are given so each statement can be checked in the code.
+
+# The pipeline at a glance
+
+The pipeline has eight stages. Nothing is simulated until the verification gate passes, and the reports only read stored results.
+
+```{mermaid}
+flowchart TD
+  subgraph G["1 · Verification gate"]
+    direction LR
+    T0["R suites<br/>g0 · s1 · s2 · s3"] --> GATE{{"gate"}}
+    TF["test_fast<br/>C++ = R core"] --> GATE
+    GATE --> GX{{"gate_ext"}}
+    TX["test_fast_ext<br/>extended = main engine"] --> GX
+  end
+  subgraph S["2–4 · Simulation (C++)"]
+    direction LR
+    E1["exp1_sim<br/>5 regimes × 8 cells"]
+    E2["exp2_sim<br/>3 schedules × 8 cells"]
+    SE["sens_sim"]
+    D7["d7_sim"]
+    M3["m3_sim"]
+  end
+  subgraph A["5–6 · Reduction"]
+    direction LR
+    W["exp_world<br/>world rows"] --> SUM["cell_means · cell_diffs · contrasts<br/>period_means · scorecard …"]
+    P["exp_pstats · exp_dstats<br/>per-batch sums"] --> SUM
+  end
+  subgraph C["8 · Review checks"]
+    direction LR
+    CH["chk_sim"]
+    BE["bench_sim"]
+    MF["m3_frozen_sim"]
+  end
+  G -->|"gate"| S
+  G -->|"gate, gate_ext"| C
+  S --> A
+  A --> R1[["report.html"]]
+  A --> R2[["next_steps.html"]]
+  C --> R2
+```
+
+| Stage | Targets | What happens |
+|:--|:--|:--|
+| 1. Gate | `tar_tests`, `tar_test_fast`, `tar_test_fast_ext`, `gate`, `gate_ext` | Each test suite runs in a fresh R process. Every simulation target takes `gate` (or `gate_ext`) as an argument and stops unless it is `TRUE`. |
+| 2. Factorial | `exp1_sim`, `exp2_sim` | The 2 × 2 × 2 design in all eight scenarios. |
+| 3. Sensitivity, D-7 | `sens_sim`, `d7_sim` | One switch moved at a time; the open D-7 alternative. |
+| 4. M-3 | `m3_sim`, `m3_summary` | Same world, ten replays of the market history. |
+| 5. Tables | `exp_world`, `exp_pstats`, `exp_dstats`, `world_audit` | Stack the batches; audit that every world is present once. |
+| 6. Summaries | `cell_means`, `cell_diffs`, `contrasts`, `period_means`, … | Means, world-paired differences, factorial contrasts, 95% intervals. |
+| 7. Report | `report` | Renders `report.qmd`, which only calls `tar_read()`. |
+| 8. Checks | `chk_*`, `bench_*`, `m3_frozen*` | Follow-up checks asked for by the reviews; rendered in `next_steps.html`. |
+
+# Code layers
+
+The model exists twice: a locked R reference and a C++ engine that must reproduce it bit for bit. Extensions reach the R core only through hooks.
+
+```{mermaid}
+flowchart TD
+  subgraph L2["Extensions · hooks only"]
+    direction LR
+    S1["ext_noise.R<br/>S1 choice noise"]
+    S2["ext_debt.R<br/>S2 search debt"]
+    S3["ext_coopt.R<br/>S3 co-option"]
+  end
+  subgraph L1["Locked R core · never edited"]
+    direction LR
+    RNG["core_rng.R<br/>5 streams"] --> ENG["core_engine.R<br/>run_world()"]
+    LAND["core_landscape.R<br/>NK tables"] --> ENG
+    OBS["core_observer.R<br/>selection measures"] --> ENG
+  end
+  subgraph L3["C++ engines"]
+    direction LR
+    CPP["coev_engine.cpp<br/>run_world_fast()"] -->|"patch"| DIFF["coev_engine_ext.diff<br/>run_world_ext()"]
+  end
+  subgraph L4["Pipeline modules · tidyverse"]
+    direction LR
+    PD["pipe_design.R"] --> PS["pipe_simulate.R"] --> PA["pipe_aggregate.R"] --> PP["paper_compare.R<br/>pipe_plots.R"]
+    PC["pipe_checks.R<br/>pipe_checks_ext.R"]
+  end
+  L2 -->|"merge_hooks()"| L1
+  L1 -.->|"identical() in test_fast"| L3
+  L3 -->|"run_world_fast()"| L4
+```
+
+## Locked R core
+
+`R/core_*.R` implement the published model (decisions D-1 to D-8 and M-1 to M-4 in the locked record). `run_world(world_seed, config, hooks)` simulates one world and returns the period metrics, the firm summary, the consumers, the observer's selection measures and the final state of every random stream. These files and `tests/test_g0.R` are never edited.
+
+## Extensions through hooks
+
+The core exposes six hook slots (`make_hooks()` in `R/core_engine.R`). Each extension fills some of them, and `merge_hooks()` composes them; a single-owner slot registered twice is an error, and `post_firm_innovate` callbacks are chained.
+
+| Extension | File | Slots | Random stream | Off means |
+|:--|:--|:--|:--|:--|
+| S1 choice noise | `ext_noise.R` | `market_choice` | `choice_noise` | `delta = 0` or `mu = 0` |
+| S2 search debt | `ext_debt.R` | `can_attempt_arch`, `post_firm_innovate` | none | `debt_limit = 0` |
+| S3 co-option | `ext_coopt.R` | `attempt_arch_step`, `init_firm_propensity`, `entrant_firm_propensity` | `search_coopt` | `extra = list(fixed_p_c = 0)` |
+
+Each test suite checks that a switched-off extension returns a run `identical()` to the original model, and that S3 is identical under flat tastes.
+
+**S2 rule (D-4, revised 2026-12-21).** A firm with resources R > 0 pays for each search try as in the original model. A firm with R ≤ 0 may make one try per period on credit, and never below −D. The gate is `R > 0 || (R > −D && (R == 0 || k == 0))`, where k is the number of tries already made this period; k is the firm's cumulative paid tries minus a mark that the post-innovation hook stores each period. In C++ the same rule is a `credit_used` flag in the search loop.
+
+## C++ engine
+
+`src/coev_engine.cpp` is one translation unit with a single entry point, `coev_run_world(config, streams)`, called through `.Call`. It re-implements `run_world()` with all three hooks merged and reads the switches from the configuration. To stay bit-identical it:
+
+- reproduces R's L'Ecuyer-CMRG generator and its rejection sampling for `sample()`;
+- calls the same BLAS routines as R for `B %*% W` (`dgemm`, or `dgemv` when one dimension is 1);
+- uses `long double` where R accumulates in long double (`sum`, `mean`);
+- is compiled with `-O2 -ffp-contract=off` so the compiler never fuses a multiply and an add.
+
+`build_fast_engine()` (`R/fast_engine.R`) compiles it with `R CMD SHLIB` into `_cpp_build/coev_engine_<md5>_R<version>.so`. The file name carries the md5 of the source, so a stale library is never loaded. `run_world_fast()` wraps the call: it builds the random streams, calls C++, and passes the raw observer to the locked `observer_finalize()`, so the final selection tables are computed by the same R code as in the reference.
+
+## Extended engine for the review checks
+
+Two review checks need things the main engine does not provide. Changing `coev_engine.cpp` would change its md5 and force every simulation in the store to rerun, so the additions live in a patch:
+
+```{mermaid}
+flowchart TD
+  A["src/coev_engine.cpp"] --> P["patch -p0<br/>src/coev_engine_ext.diff"]
+  P --> B["_cpp_build/coev_engine_ext.cpp"]
+  B --> C["build_fast_engine()<br/>coev_engine_&lt;md5&gt;.so"]
+  C --> D["run_world_ext()"]
+  D --> E["benchmark_exits_fast()"]
+  D --> F["run_m3_replays_ext()<br/>simulate_m3_frozen_fast()"]
+```
+
+The patch adds two switches, both off by default:
+
+- **`ext_exit_pool`.** After the exits of period t, the observer counts the firms on the market for at least the exit threshold and how many of them were ever superior. The random-exit benchmark used to rerun each world up to every exit period to get these counts (dozens of runs per world in Experiment 2); it now needs one.
+- **`ext_freeze_init`.** The M-3 frozen start of `run_world()`: on the `init` stream, evaluate each initial firm's flipped design before the run. The frozen replays used to run on the R core.
+
+`run_world_ext()` reuses `run_world_fast()` unchanged by redirecting its `.Call` through a small wrapper that adds the two switches and keeps the extra output. `tests/test_fast_ext.R` checks that with both switches off the extended engine returns `identical()` runs in all 64 cell × scenario combinations, that the exit pool does not change a run, that `benchmark_exits_fast()` equals `benchmark_exits()`, and that the frozen replays equal the R core's. `patch` fails loudly if the engine changes where the patch applies.
+
+# One simulated world
+
+## Period loop
+
+Each world runs T periods (30 in Experiment 1, 120 in Experiment 2). The step order is locked.
+
+```{mermaid}
+flowchart TD
+  I["t = 0 · draw 70 consumers and J₀ = 7 firms<br/>stream: init"] --> S1
+  subgraph LOOP["each period t = 1 … T"]
+    S1["Step 1 · Demand<br/>taste matrix B from β(t)"] --> S2
+    S2["Step 2 · Market<br/>W = B × w, each consumer buys its best product<br/>S1: plus a Gumbel shock · stream: choice_noise"] --> S3
+    S3["Step 3 · Accounts and exit<br/>sales add to resources, no sales for 3 periods → exit"] --> OB
+    OB["Observer<br/>leader, ranks, exits, gaps · no random draws"] --> S4
+    S4["Step 4 · Search<br/>each firm searches while it can pay · stream: search_add<br/>S2: one try on credit if R ≤ 0, never below −D<br/>S3: co-option · stream: search_coopt"] --> S5
+    S5["Step 5 · Entry (Experiment 2 only)<br/>3 entrants imitate incumbents · stream: entry"]
+  end
+  S5 -->|"next period"| S1
+  S5 --> END["t = T · period metrics, firm summary,<br/>observer tables, stream states"]
+```
+
+## Random streams and common random numbers
+
+Each world seed is turned into five independent L'Ecuyer-CMRG streams (`create_rng_streams()`). Every random draw in the model comes from a fixed stream, so switching a mechanism on changes only the draws on its own stream.
+
+| Stream | Used for | Extension draws |
+|:--|:--|:--|
+| `init` | consumers' thresholds, favourite characteristic and β; initial firms' designs and landscape values; M-3 frozen start | — |
+| `choice_noise` | tie-breaks in market choice | S1 Gumbel shocks |
+| `search_add` | search target ties, component search, lazy NK values, new components | — |
+| `search_coopt` | — | S3 only: propensities, co-option draws |
+| `entry` | which incumbent an entrant imitates, entrant designs | — |
+
+Because every cell of the factorial uses the same world seeds, the eight cells of a world start from the same consumers and firms (common random numbers). Differences between cells are taken within each world before they are averaged, which removes most of the between-world variance.
+
+A world's seed depends only on its position: `seed = 20000 + (batch − 1) × per_batch + i`. The same seed gives the same world in dev and prod mode, whatever the batch size.
+
+# Experimental design
+
+## Scenarios and cells
+
+| Dimension | Values |
+|:--|:--|
+| Experiment 1 regimes (T = 30, no entry) | β = 1/F, 0.5, 0.7, 1.0, mixed |
+| Experiment 2 schedules (T = 120, 3 entrants per period) | 30-60-90, 15-60-105, 45-60-75; β moves 1 → 0.7 → 0.5 → 1/F |
+| Factorial cells `S1S2S3` | `000` (original model) … `111`; S1 δ = 0.1, S2 D = 3, S3 θ = 1/7 |
+| Sensitivity (vs `000`) | δ = 0.05, 0.20; D = 1, 5; θ = 1/(2F) |
+| D-7 | cell `001` with entrants inheriting the parent's propensity |
+| M-3 | 10 replays of the market history per world, cells `000`, `100`, `010`, `001` |
+
+## Run modes
+
+The mode is read from `CO_EVO_RUN_MODE` (`run_mode_reps()` in `R/pipe_design.R`).
+
+| | dev | prod |
+|:--|--:|--:|
+| Worlds per cell (`n_reps`) | 200 | 10,000 |
+| Worlds per branch (`per_batch`) | 25 | 250 |
+| Worlds in the review checks (`n_check`) | 200 | 2,000 |
+| M-3 worlds × replays | 40 × 10 | 200 × 10 |
+| Worlds simulated in total | about 47,000 | about 1.2 million |
+
+## Grids and branches
+
+{targets} runs one *branch* per row of a design grid, and each branch is one task for a worker.
+
+```{mermaid}
+flowchart LR
+  G["build_block_grid()<br/>batch × scenario"] --> R1["row: batch 7, scenario 0.5"]
+  R1 --> B["simulate_block()"]
+  B --> C1["cell 000"] & C2["cell 100"] & C3["…"] & C8["cell 111"]
+  C1 & C2 & C3 & C8 --> O["list(world, pstats, dstats)"]
+```
+
+- **Factorial (`exp1_sim`, `exp2_sim`).** One branch = one batch of worlds in one scenario, run through all eight cells (`simulate_block()`). Keeping the eight cells of a world in the same branch lets the branch form world-paired period differences itself. Prod: 200 + 120 branches of 250 worlds × 8 cells.
+- **Sensitivity and D-7 (`sens_sim`, `d7_sim`).** One branch = one batch, one scenario, one variant (`simulate_batch()`).
+- **M-3.** One branch = 10 worlds in one scenario and cell.
+- **Checks.** One branch per row of `checks_grid()` or `bench_grid`.
+
+# Inside a branch: from worlds to statistics
+
+```{mermaid}
+flowchart TD
+  W1["run_world_fast(seed, cfg, record = TRUE)"] --> SW["simulate_world()"]
+  SW --> WR["world row<br/>27 outcomes + 5 audit fields"]
+  SW --> PR["period rows<br/>T rows × 17 metrics"]
+  PR --> PS["period_stats()<br/>n, Σx, Σx² per scenario × cell × metric × t"]
+  PR --> DS["period_diff_stats()<br/>same, for (cell − 000) within each world"]
+  WR --> OUT["branch result"]
+  PS --> OUT
+  DS --> OUT
+```
+
+**World rows** (`simulate_world()`) hold one row per world and cell: firms, modularity, components and leader share at T; the selection measures (killed-superior rate, best-ever killed, active gap, historical regret, leader quality); renewal; search and co-option counts; debt diagnostics; and audit fields (consumer thresholds, sales at t = 1, stream counters, minimum resources).
+
+**Period rows** hold one row per world, cell and period. At 10,000 worlds the Experiment 2 period rows alone would need about 4 GB, so a branch never returns them. It returns *sufficient statistics* instead: for each scenario, cell, metric and period, the count n, the sum Σx and the sum of squares Σx². World-paired differences (cell minus `000`) are formed inside the branch, where both cells of a world are present, and reduced the same way.
+
+Combining branches is then a sum, and `stats_to_ci()` turns the totals into a mean and a 95% t-interval:
+
+$$\bar x = \frac{\Sigma x}{n},\qquad s^2 = \frac{\Sigma x^2 - (\Sigma x)^2/n}{n-1},\qquad \bar x \pm t_{0.975,\,n-1}\,\frac{s}{\sqrt n}.$$
+
+This gives the same numbers as `mean_ci()` on the raw values (checked on a test batch).
+
+# Aggregation
+
+| Target | Function | Result |
+|:--|:--|:--|
+| `exp_world` | `stack_part()` | All world rows, 640,000 in prod |
+| `world_audit` | `audit_worlds()` | Stops the pipeline unless: every (scenario, cell, seed) appears once; every cell has n_reps worlds; the cells of a world share its consumers and first-period market size; `search_coopt` is unused when S3 is off and `entry` unused in Experiment 1; debt never exceeds D; no co-option when S3 is off or under flat tastes; no missing core values |
+| `cell_means` | `summarise_cells()` | Mean and 95% CI per scenario × cell × outcome |
+| `cell_diffs` | `paired_diffs()` | Cell minus `000`, world by world, then mean and CI |
+| `contrasts` | `factorial_contrasts()` | Main effects and interactions of the 2³ design |
+| `period_means`, `period_diffs` | `stats_to_ci()` | Paths over time, from the sufficient statistics |
+| `sens_diffs`, `d7_diffs`, `d7_period` | `paired_diffs()`, `stats_to_ci()` | Sensitivity and D-7 against their reference cells |
+| `scorecard` | `replication_scorecard()` | Published values from Figures 3–7 against our 95% CI widened by the reading error |
+| `survivors` | `survivor_distribution()` | Share of worlds with 1, 2, … surviving firms |
+
+The world-level summaries handle tens of millions of long-format rows at 10,000 worlds; they run one at a time in the main process (`deployment = "main"`) so that peak memory stays bounded.
+
+# Review checks
+
+| Target | What it tests | Engine |
+|:--|:--|:--|
+| `chk_sim` → `slow_exit_test`, `no_exit_test` | Does noise still matter when firms are kept longer (exit after 10 periods, or never)? | main C++ |
+| `chk_sim` → `tie_test` | Does breaking the search-target tie under flat tastes (+10⁻⁶) change the noise effect? | main C++ |
+| `chk_world` | Check rows that repeat a factorial cell must reproduce the stored worlds exactly | — |
+| `bench_sim` → `bench_summary`, `bench_effects` | Killed-superior rate against the rate if exiting firms were drawn at random from those that could have exited | extended C++ |
+| `m3_frozen_sim` → `m3_frozen` | M-3 replays with the hidden starting designs frozen | extended C++ |
+| `best_ever_holder` | Who held the best-ever quality: a survivor, the leader, or an exited firm | main C++ |
+
+# Scheduling and storage
+
+```{mermaid}
+flowchart LR
+  MAIN["tar_make()<br/>main R process"] -->|"dispatch branch"| Q(("crew<br/>queue"))
+  Q --> W1["worker 1"] & W2["worker 2"] & W3["…"] & W12["worker 12"]
+  W1 & W2 & W3 & W12 -->|"write .qs"| ST[("_targets_coev/objects")]
+  MAIN -->|"deployment = main:<br/>grids, gates, big summaries, reports"| ST
+```
+
+| Setting | Value | Why |
+|:--|:--|:--|
+| Controller | `crew_controller_local`, 12 workers (`CO_EVO_WORKERS`, default cores − 4) | Leaves cores for the main process and the summaries |
+| BLAS threads | `OPENBLAS_NUM_THREADS = 1`, `OMP_NUM_THREADS = 1` | Matrices are 70 × 7; one thread per worker is fastest |
+| Format | `qs` | Fast compressed serialisation |
+| Storage, retrieval | `worker` | Workers read and write the store themselves, so results do not pass through the main process |
+| Memory | `transient`, `garbage_collection = TRUE` | Each target's inputs are dropped after use |
+| Store | `_targets_coev` (from `_targets.yaml`) | |
+
+Code is loaded with `tar_source()` on an explicit file list. `R/` also holds standalone scripts that start simulations when sourced, so the folder itself is never sourced.
+
+# What makes a target rerun
+
+{targets} reruns a target when its command, the functions it calls, or the data of its upstream targets change.
+
+| Change | Reruns |
+|:--|:--|
+| `src/coev_engine.cpp` | `engine_lib` gets a new file name → every simulation, all summaries, both reports |
+| `src/coev_engine_ext.diff` or `R/fast_engine_ext.R` | `engine_ext_lib`, `tar_test_fast_ext`, `bench_*`, `m3_frozen*`, `next_steps` |
+| `R/core_*.R`, `R/ext_*.R` | Test suites; simulations only if the gate's value changes (it stays `TRUE`), plus every target whose functions changed |
+| A function in `R/pipe_*.R` | Only targets that call it, and their downstream targets |
+| `CO_EVO_RUN_MODE` | Grids change → all simulations |
+| `report.qmd`, `R/pipe_plots.R`, `R/paper_compare.R` | `report` only |
+
+# Running it
+
+```bash
+# Development run: 200 worlds per cell
+OPENBLAS_NUM_THREADS=1 Rscript -e 'targets::tar_make()'
+
+# Production run: 10,000 worlds per cell
+CO_EVO_RUN_MODE=prod OPENBLAS_NUM_THREADS=1 Rscript -e 'targets::tar_make()'
+
+# Progress per dynamic target
+Rscript -e 'targets::tar_progress_branches()'
+
+# Equivalence tests outside the pipeline
+Rscript tests/test_fast.R
+Rscript tests/test_fast_ext.R
+```
+
+## Where the time goes
+
+Measured per world on one core:
+
+| Work | Time per world |
+|:--|--:|
+| Experiment 1 world, C++ engine and R wrapper | about 0.015 s |
+| Experiment 2 world, C++ engine and R wrapper | about 0.03 s |
+| Random-exit benchmark, Experiment 2 world: one run per exit period → extended engine | 0.83 s → 0.017 s |
+| Frozen M-3, 10 worlds × 10 replays: R core → extended engine | 15.6 s → 0.63 s |
+
+Worker time of the first prod run (10,000 worlds per cell, before the extended engine):
+
+| Target | Worker time |
+|:--|--:|
+| `exp1_sim` (400,000 worlds) | 1 h 42 min |
+| `exp2_sim` (240,000 worlds) | 2 h 23 min |
+| `sens_sim` (300,000 worlds) | 1 h 37 min |
+| `d7_sim` (30,000 worlds) | 14 min |
+| `m3_sim` | 5 min |
+| `m3_frozen_sim` (R core) | 46 min |
+
+With 12 workers, a full prod run from an empty store takes about 40–50 minutes of wall time once the review checks use the extended engine.

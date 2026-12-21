@@ -1,0 +1,75 @@
+--- coev_engine.cpp
++++ coev_engine.cpp
+@@ -329,6 +329,10 @@
+   std::vector<FirmObs> f;
+   double max_hist = R_NegInf;
+   ivec leader, n_exits, n_ks;
++  // EXT exit pool: firms that could have exited at t (on the market for at
++  // least `thr` periods) and how many of them were ever superior up to t
++  ivec n_elig, n_elig_sup;
++  int thr = 0;
+   dvec trail, leader_W, max_alive, max_hist_t, gap, regret, mean_pc;
+   std::vector<SEXP> dummy;
+   List surv_ids, surv_W_rank, surv_borda_rank;
+@@ -501,6 +505,16 @@
+       n_ks[ti] += o.ks_ever;
+     }
+     n_exits[ti] = (int)exited.size();
++    if (!n_elig.empty()) {
++      for (int k = 0; k < J; k++) {
++        const FirmObs &o = f[alive[k]];
++        int b = firms[alive[k]].birth_t;
++        if (b < t && t - b >= thr) {
++          n_elig[ti]++;
++          n_elig_sup[ti] += (o.ever_beat || o.ever_topq);
++        }
++      }
++    }
+   }
+ };
+ 
+@@ -584,10 +598,31 @@
+     firms.push_back(fm);
+   }
+ 
++  // EXT: M-3 frozen start, as in run_world() with m3_freeze_init_1bit = TRUE:
++  // on the "init" stream, evaluate each initial firm's flipped design so that
++  // its landscape values are fixed before the run
++  if (c.containsElementNamed("ext_freeze_init") && Rcpp::as<bool>(c["ext_freeze_init"])) {
++    rng[INIT].count++;
++    for (int j = 0; j < cfg.J0; j++) {
++      Firm &fm = firms[j];
++      const ivec keep = fm.x;
++      for (int &b : fm.x) b = 1 - b;
++      for (int f = 0; f < F; f++) fm.eval(f, rng[INIT]);
++      fm.x = keep;
++    }
++  }
++
+   ivec o_firms(T), o_sales(T), o_comp(T), o_paid(T), o_at(T), o_aa(T), o_ct(T), o_ca(T);
+   dvec o_beta(T), o_mod(T, NA_REAL), o_res(T, NA_REAL), o_ncomp(T, NA_REAL), o_lead(T),
+        o_unc(T, NA_REAL), o_win(T, NA_REAL), o_pleio(T, NA_REAL);
+   Observer obs(T);
++  // EXT: the exit pool is filled only when asked for
++  const bool want_pool = c.containsElementNamed("ext_exit_pool") && Rcpp::as<bool>(c["ext_exit_pool"]);
++  if (want_pool) {
++    obs.n_elig.assign(T, 0);
++    obs.n_elig_sup.assign(T, 0);
++    obs.thr = cfg.exit_threshold;
++  }
+   double hits = 0, n_buyers = 0;
+   ivec log_rows;
+   dvec B(I * (size_t)F), W, Wp;
+@@ -845,6 +880,12 @@
+   out.add("observer", ob.list());
+   out.add("debt_log", log_rows);
+   out.add("accuracy", dvec{hits, n_buyers});
++  if (want_pool) {
++    Out pool;
++    pool.add("n_eligible", obs.n_elig);
++    pool.add("n_eligible_superior", obs.n_elig_sup);
++    out.add("exit_pool", pool.list());
++  }
+   return out.list();
+ }
+ 

@@ -67,6 +67,32 @@ paired_diffs_period <- function(period, metrics, ref = "000") {
     dplyr::filter(n > 0L)
 }
 
+#' Means and 95% CIs from combined sufficient statistics (n, s, ss)
+#'
+#' Same result as `mean_ci()` on the raw values, without holding them.
+stats_to_ci <- function(stats, keys = c("scenario", "variant", "metric", "t")) {
+  stats |>
+    dplyr::summarise(n = sum(n), s = sum(s), ss = sum(ss), .by = dplyr::all_of(keys)) |>
+    dplyr::filter(n > 0L) |>
+    dplyr::mutate(
+      mean = s / n,
+      se   = dplyr::if_else(n > 1L, sqrt(pmax(ss - s^2 / n, 0) / (n - 1L)) / sqrt(n), NA_real_),
+      half = dplyr::if_else(n > 1L, stats::qt(0.975, df = pmax(n - 1L, 1L)) * se, NA_real_),
+      lo   = mean - half,
+      hi   = mean + half
+    ) |>
+    dplyr::select(dplyr::all_of(keys), n, mean, se, lo, hi)
+}
+
+#' Co-option share of paid tries per period, from period statistics
+coopt_share_from_stats <- function(pstats) {
+  pstats |>
+    dplyr::filter(metric %in% c("coopt_tries", "paid_tries")) |>
+    dplyr::summarise(s = sum(s), .by = c(scenario, variant, metric, t)) |>
+    tidyr::pivot_wider(names_from = metric, values_from = s) |>
+    dplyr::mutate(share = dplyr::if_else(paid_tries > 0, coopt_tries / paid_tries, NA_real_))
+}
+
 #' Period means with 95% CIs
 summarise_periods <- function(period) {
   period |>

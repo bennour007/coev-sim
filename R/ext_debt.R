@@ -5,33 +5,67 @@
 # Pure library module: zero top-level side effects when sourced.
 # Requires: R/core_rng.R, R/core_engine.R
 #
-# Rule (locked D-4):
-#   1. Paid architectural tries continue while R_j > -D (`config$debt_limit`).
-#   2. Sales repay automatically through the core accounting R_j <- R_j + q_j(t).
-#   3. The exit rule z_j >= 3 is unchanged; exiting firms leave debt unpaid.
+# Rule (D-4, revised by the author on 2026-12-21):
+#   1. A firm with R_j > 0 pays for paid architectural tries as in S0.
+#   2. A firm with R_j <= 0 may make at most ONE try on credit per period
+#      (R_j <- R_j - 1), and never below the floor -D (`config$debt_limit`).
+#      A firm at R_j = -D cannot spend until sales bring R_j back above -D.
+#   3. Sales repay automatically through the core accounting R_j <- R_j + q_j(t).
+#   4. The exit rule z_j >= 3 is unchanged; exiting firms leave debt unpaid.
+#
+# The earlier rule let a firm keep trying in one period until R_j = -D. Because
+# a single sale resets the exit counter, the floor -D is what bounds the debt.
 #
 # D = 0 reduces to the S0 gate R_j > 0. S2 itself draws no random numbers; the
 # extra tries it allows draw on `"search_add"` inside the core addition step.
+#
+# "One credit try per period" needs the number of tries already made in the
+# current period. The post-innovation hook stores `cum_paid_tries` at the end
+# of every innovation step (`s2_paid_mark`), so the gate can count this
+# period's tries without any change to the core.
 # ==============================================================================
 
-#' S2 paid-search budget gate (`R_j > -D`)
-s2_can_attempt_arch <- function(firm, config) {
-  firm$resources > -as.integer(config$debt_limit)
+#' Paid tries the firm has made so far in the current period
+s2_tries_this_period <- function(firm) {
+  made <- if (is.null(firm$cum_paid_tries)) 0L else firm$cum_paid_tries
+  mark <- if (is.null(firm$s2_paid_mark)) 0L else firm$s2_paid_mark
+  made - mark
 }
 
-#' S2 period invariants after Step 4 (zero RNG, returns `firm` unchanged)
+#' S2 paid-search budget gate
+#'
+#' TRUE if R_j > 0. Otherwise TRUE only for the first try on credit in this
+#' period and only if R_j > -D. A firm at R_j = 0 may still have paid its
+#' earlier tries this period from positive resources, so it has not used credit
+#' yet; a firm below 0 after a try this period has.
+s2_can_attempt_arch <- function(firm, config) {
+  R <- firm$resources
+  if (R > 0L) {
+    return(TRUE)
+  }
+  R > -as.integer(config$debt_limit) && (R == 0L || s2_tries_this_period(firm) == 0L)
+}
+
+#' Largest number of paid tries allowed in one period, given R_j before the tries
+s2_max_tries <- function(resources_before, D) {
+  max(resources_before, 0L) + as.integer(resources_before > -D)
+}
+
+#' S2 period invariants after Step 4 (zero RNG)
 #'
 #' `resources_before` is R_j after this period's sales and before any paid try.
+#' Returns `firm` with `s2_paid_mark` set, so the next period starts its count.
 s2_check_invariants <- function(firm, inno_res, resources_before, t, config) {
   D <- as.integer(config$debt_limit)
   if (firm$resources < -D) {
     stop(sprintf("S2 invariant violated: firm %d at t = %d has R = %d < -D = %d.",
                  firm$id, as.integer(t), firm$resources, -D))
   }
-  if (inno_res$paid_tries > resources_before + D) {
-    stop(sprintf("S2 invariant violated: firm %d at t = %d made %d paid tries > R + D = %d.",
-                 firm$id, as.integer(t), inno_res$paid_tries, resources_before + D))
+  if (inno_res$paid_tries > s2_max_tries(resources_before, D)) {
+    stop(sprintf("S2 invariant violated: firm %d at t = %d made %d paid tries from R = %d (D = %d).",
+                 firm$id, as.integer(t), inno_res$paid_tries, resources_before, D))
   }
+  firm$s2_paid_mark <- firm$cum_paid_tries
   firm
 }
 

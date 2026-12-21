@@ -86,12 +86,26 @@ simulate_world <- function(seed, cfg, symbol) {
     audit_min_resources  = min(run$firms_summary$min_resources)
   )
 
+  # Entry happens at the end of a period, and only if something was sold
+  entrants <- if (isTRUE(cfg$allow_entry)) cfg$n_entrants * (pm$total_sales > 0L) else 0L
+
   period <- tibble::tibble(
     seed           = seed,
     t              = pm$t,
     n_firms        = pm$n_firms,
+    # Two other ways to read the paper's measures (open issues O7 and O10)
+    n_firms_entry  = pm$n_firms + entrants,
     modularity     = pm$modularity,
     leader_share   = pm$leader_share,
+    leader_share_all = pm$leader_share * pm$total_sales / cfg$I_cons,
+    # Series of the paper's Figures 4 and 5
+    resources      = pm$resources,
+    components     = pm$components,
+    # Fig 5A is for "firms that successfully innovate in every period"; for
+    # them, attempts since the last success equal attempts within the period
+    attempts       = pm$attempts_uncensored,
+    attempts_within = pm$attempts_within_period,
+    new_pleio      = pm$new_pleio,
     active_gap     = ob$period_df$active_gap,
     hist_regret    = ob$period_df$hist_regret,
     mean_p_c       = ob$period_df$mean_p_c,
@@ -103,12 +117,37 @@ simulate_world <- function(seed, cfg, symbol) {
   list(world = world, period = period)
 }
 
-#' Simulate one design row (one variant, scenario and seed batch)
-simulate_batch <- function(row, gate, engine_lib) {
-  stopifnot(isTRUE(gate), nrow(row) == 1L)
+# Period metrics compared between cells world by world
+PERIOD_DIFF_METRICS <- c("n_firms", "modularity", "leader_share", "active_gap", "hist_regret")
+
+#' Sufficient statistics of period metrics: count, sum and sum of squares
+#'
+#' Kept per batch instead of the raw rows, which at 10,000 worlds would not fit
+#' in memory. `stats_to_ci()` turns combined statistics into means and CIs.
+period_stats <- function(period) {
+  period |>
+    tidyr::pivot_longer(!c(scenario, variant, seed, t), names_to = "metric", values_to = "value") |>
+    dplyr::filter(!is.na(value)) |>
+    dplyr::summarise(n = dplyr::n(), s = sum(value), ss = sum(value^2),
+                     .by = c(scenario, variant, metric, t))
+}
+
+#' Sufficient statistics of world-paired period differences (variant - ref)
+period_diff_stats <- function(period, metrics = PERIOD_DIFF_METRICS, ref = "000") {
+  long <- period |>
+    dplyr::select(scenario, variant, seed, t, dplyr::all_of(metrics)) |>
+    tidyr::pivot_longer(dplyr::all_of(metrics), names_to = "metric", values_to = "value")
+  attach_reference(long, ref, c("scenario", "seed", "t", "metric")) |>
+    dplyr::mutate(value = value - ref_value) |>
+    dplyr::filter(!is.na(value)) |>
+    dplyr::summarise(n = dplyr::n(), s = sum(value), ss = sum(value^2),
+                     .by = c(scenario, variant, metric, t))
+}
+
+#' Simulate one design row's worlds and tag them with scenario and variant
+simulate_cell <- function(row, symbol) {
   cfg  <- row_config(row)
-  sims <- lapply(batch_seeds(row$batch), simulate_world, cfg = cfg,
-                 symbol = fast_engine_symbol(engine_lib))
+  sims <- lapply(batch_seeds(row$batch, row$per_batch), simulate_world, cfg = cfg, symbol = symbol)
   tag  <- function(part) {
     dplyr::bind_rows(lapply(sims, `[[`, part)) |>
       dplyr::mutate(scenario = row$scenario, variant = row$variant, .before = 1)
@@ -116,7 +155,28 @@ simulate_batch <- function(row, gate, engine_lib) {
   list(world = tag("world"), period = tag("period"))
 }
 
-#' Stack one part ("world" or "period") of all simulated batches
+#' Simulate one design row (one variant, scenario and seed batch)
+simulate_batch <- function(row, gate, engine_lib) {
+  stopifnot(isTRUE(gate), nrow(row) == 1L)
+  sim <- simulate_cell(row, fast_engine_symbol(engine_lib))
+  list(world = sim$world, pstats = period_stats(sim$period))
+}
+
+#' Simulate all 8 factorial cells on one batch of worlds (one block-grid row)
+simulate_block <- function(row, gate, engine_lib) {
+  stopifnot(isTRUE(gate), nrow(row) == 1L)
+  symbol <- fast_engine_symbol(engine_lib)
+  cells  <- block_cells(row)
+  sims   <- lapply(seq_len(nrow(cells)), function(i) simulate_cell(cells[i, ], symbol))
+  period <- dplyr::bind_rows(lapply(sims, `[[`, "period"))
+  list(
+    world  = dplyr::bind_rows(lapply(sims, `[[`, "world")),
+    pstats = period_stats(period),
+    dstats = period_diff_stats(period)
+  )
+}
+
+#' Stack one part ("world", "pstats" or "dstats") of all simulated batches
 stack_part <- function(batches, part) {
   dplyr::bind_rows(lapply(batches, `[[`, part))
 }
@@ -147,10 +207,10 @@ simulate_m3 <- function(row, gate, engine_lib, n_replays = 10L) {
 trace_best_ever <- function(grid, gate, engine_lib) {
   stopifnot(isTRUE(gate))
   symbol <- fast_engine_symbol(engine_lib)
-  rows   <- dplyr::filter(grid, variant == "000")
+  rows   <- dplyr::filter(block_cells(grid), variant == "000")
   lapply(seq_len(nrow(rows)), function(i) {
     cfg <- row_config(rows[i, ])
-    lapply(batch_seeds(rows$batch[i]), function(s) {
+    lapply(batch_seeds(rows$batch[i], rows$per_batch[i]), function(s) {
       ob     <- run_world_fast(s, cfg, symbol = symbol)$observer
       firm   <- ob$firm_df[which.max(ob$firm_df$peak_W_bar), ]
       leader <- ob$period_df$leader_id[cfg$T_periods]
@@ -163,4 +223,40 @@ trace_best_ever <- function(grid, gate, engine_lib) {
     })
   }) |>
     dplyr::bind_rows()
+}
+
+#' Resource path of one example firm under search debt (S2 alone)
+#'
+#' Returns one row per period of that firm with resources after sales and after
+#' search, so the report can show the one-credit-try rule and the floor -D.
+#' Takes the first firm that reached the floor and later recovered; if none
+#' does, the recovered firm with the deepest debt.
+debt_example <- function(gate, engine_lib, scenario = "0.5", seeds = SEED_OFFSET + 1:50) {
+  stopifnot(isTRUE(gate))
+  symbol <- fast_engine_symbol(engine_lib)
+  row    <- dplyr::filter(factorial_cells(), variant == "010") |>
+    dplyr::mutate(scenario = scenario, batch = 1L, per_batch = 1L)
+  cfg    <- row_config(row)
+  best   <- NULL
+  for (s in seeds) {
+    rec  <- run_world_fast(s, cfg, record = TRUE, symbol = symbol)
+    fs   <- rec$run$firms_summary
+    dg   <- debt_diagnostics(rec$run, rec$debt_tracker)
+    cand <- dg[dg$used_debt & dg$recovered, , drop = FALSE]
+    if (nrow(cand) == 0L) next
+    depth <- fs$min_resources[match(cand$firm_id, fs$firm_id)]
+    if (is.null(best) || min(depth) < best$depth) {
+      best <- list(seed = s, rec = rec, firm = cand$firm_id[which.min(depth)], depth = min(depth))
+    }
+    if (best$depth <= -cfg$debt_limit) break
+  }
+  if (is.null(best)) {
+    stop("No example firm found; widen `seeds`.")
+  }
+  fs <- best$rec$run$firms_summary
+  debt_tracker_log(best$rec$debt_tracker) |>
+    tibble::as_tibble() |>
+    dplyr::filter(firm_id == best$firm) |>
+    dplyr::mutate(seed = best$seed, scenario = scenario, debt_limit = cfg$debt_limit,
+                  exit_t = fs$exit_t[fs$firm_id == best$firm])
 }

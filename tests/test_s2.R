@@ -4,7 +4,7 @@
 #   1. Pure library load, budget gate & hook registry checks
 #   2. Nesting: D = 0 is bit-for-bit identical() to S0 (Exp 1 & Exp 2)
 #   3. Period invariants for every firm and period, D in {1, 3, 5}
-#   4. Unit tests: exit with unpaid debt, one try after one sale at R = -D
+#   4. Unit tests: exit with unpaid debt, one credit try per period, floor -D
 #   5. Stream hygiene & debt diagnostics
 # Run from the project root: Rscript tests/test_s2.R
 # ==============================================================================
@@ -94,22 +94,33 @@ assert_identical(names(Filter(Negate(is.null), unclass(s2_hooks))),
                  c("can_attempt_arch", "post_firm_innovate"),
                  "S2 registers the can_attempt_arch and post_firm_innovate slots only")
 
+# Gate: paid while R > 0; at R <= 0 one try on credit per period, never below -D.
+# `k` is the number of paid tries already made this period.
 for (D in c(0L, 1L, 3L, 5L)) {
   cfg_d <- make_sim_config(debt_limit = D)
   for (R in -6:3) {
-    assert_identical(s2_can_attempt_arch(list(resources = R), cfg_d), R > -D,
-                     sprintf("Gate R > -D at R = %d, D = %d", R, D))
+    for (k in 0:2) {
+      firm_k <- list(resources = R, cum_paid_tries = 10L + k, s2_paid_mark = 10L)
+      want   <- R > 0L || (R > -D && (R == 0L || k == 0L))
+      assert_identical(s2_can_attempt_arch(firm_k, cfg_d), want,
+                       sprintf("Gate at R = %d, D = %d, %d tries this period", R, D, k))
+    }
   }
 }
+assert_identical(s2_can_attempt_arch(list(resources = -1L), make_sim_config(debt_limit = 3L)), TRUE,
+                 "A firm with no recorded tries counts as zero tries this period")
 
 # The invariant hook must reject broken states, not only accept valid ones
 cfg_3 <- make_sim_config(debt_limit = 3L)
 assert_true(throws_error(s2_check_invariants(list(id = 1L, resources = -4L),
                                              list(paid_tries = 1L), -3L, 1L, cfg_3)),
             "Invariant hook rejects R < -D")
-assert_true(throws_error(s2_check_invariants(list(id = 1L, resources = -3L),
-                                             list(paid_tries = 5L), 1L, 1L, cfg_3)),
-            "Invariant hook rejects tries > R + D")
+assert_true(throws_error(s2_check_invariants(list(id = 1L, resources = -1L),
+                                             list(paid_tries = 3L), 1L, 1L, cfg_3)),
+            "Invariant hook rejects more than one credit try in a period")
+assert_identical(s2_check_invariants(list(id = 1L, resources = -1L, cum_paid_tries = 7L),
+                                     list(paid_tries = 2L), 1L, 1L, cfg_3)$s2_paid_mark, 7L,
+                 "Invariant hook stores this period's try count")
 assert_true(throws_error(make_s2_hooks(tracker = list())), "Invalid tracker rejected")
 cat("  [PASS] Gate truth table, registry, and invariant hook verified.\n\n")
 
@@ -167,15 +178,21 @@ check_world <- function(seed, cfg, label) {
 
   assert_true(all(log$resources_after >= -D), sprintf("R >= -D every period (%s)", label))
   assert_true(all(fs$min_resources >= -D), sprintf("min_resources >= -D (%s)", label))
-  assert_true(all(log$paid_tries <= log$resources_before + D),
-              sprintf("Paid tries <= R + D (%s)", label))
+  max_tries <- pmax(log$resources_before, 0L) + as.integer(log$resources_before > -D)
+  assert_true(all(log$paid_tries <= max_tries),
+              sprintf("Paid tries <= max(R, 0) + one credit try (%s)", label))
+  credit <- log$paid_tries - pmin(log$paid_tries, pmax(log$resources_before, 0L))
+  assert_true(all(credit <= 1L), sprintf("At most one credit try per period (%s)", label))
   assert_identical(log$resources_after, log$resources_before - log$paid_tries,
                    sprintf("Each paid try costs exactly 1 (%s)", label))
 
-  # A firm that found nothing must have searched down to the ceiling
+  # A firm that found nothing used all it was allowed: its positive resources
+  # and then one credit try, unless it already stood at the floor
   stuck <- log$comp_accepted == 0L & log$arch_accepted == 0L
-  assert_true(all(log$resources_after[stuck] == -D),
-              sprintf("Unsuccessful search stops only at R = -D (%s)", label))
+  floor_after <- ifelse(log$resources_before > -D, pmin(log$resources_before, 0L) - 1L,
+                        log$resources_before)
+  assert_identical(log$resources_after[stuck], as.integer(floor_after[stuck]),
+                   sprintf("Unsuccessful search uses every allowed try (%s)", label))
 
   # Repayment: R = cumulative sales - cumulative paid tries at all times
   assert_identical(fs$resources, fs$cum_sales - fs$cum_paid_tries,
@@ -205,7 +222,9 @@ for (D in c(1L, 3L, 5L)) {
     dg   <- do.call(rbind, lapply(res, `[[`, "diag"))
     rows <- sum(vapply(res, `[[`, integer(1L), "n_rows"))
     ceil <- sum(vapply(res, `[[`, integer(1L), "n_ceiling"))
-    assert_true(ceil > 0L, sprintf("Debt ceiling is reached (%s, D = %d)", ex, D))
+    if (D == 1L) {
+      assert_true(ceil > 0L, sprintf("Debt floor is reached (%s, D = %d)", ex, D))
+    }
     tot_rows <- tot_rows + rows
     diag_table[[length(diag_table) + 1L]] <- data.frame(
       experiment   = ex,
@@ -219,12 +238,12 @@ for (D in c(1L, 3L, 5L)) {
     )
   }
 }
-cat(sprintf("  [PASS] R >= -D and tries <= R + D in all %d firm-periods.\n\n", tot_rows))
+cat(sprintf("  [PASS] R >= -D and at most one credit try per period in all %d firm-periods.\n\n", tot_rows))
 
 # ------------------------------------------------------------------------------
 # SECTION 4: Unit Tests
 # ------------------------------------------------------------------------------
-cat("[4/5] Unit tests: exit with unpaid debt, one try after one sale at R = -D...\n")
+cat("[4/5] Unit tests: exit with unpaid debt, one credit try per period, floor -D...\n")
 
 # Scripted market: firm 2 sells `first_sales` units at t = 1 and nothing after;
 # firm 1 takes every other consumer, so firm 1 is always column 1.
@@ -271,6 +290,19 @@ for (D in c(1L, 3L, 5L)) {
     one_try <- c(one_try, res_1$paid_tries)
     assert_identical(res_1$paid_tries, 1L - res_1$comp_accepted,
                      "Firm at R = -D + 1 makes one paid try iff component search is stuck")
+
+    # In debt but above the floor: still only one try on credit
+    firm$resources <- 0L
+    res_z <- innovate_firm_step(firm, rng_u, cfg_u, hooks = s2_hooks)
+    assert_true(res_z$paid_tries <= 1L, "Firm at R = 0 makes at most one credit try")
+
+    # Positive resources: pays as in S0, then at most one more try on credit
+    firm$resources <- 2L
+    res_2 <- innovate_firm_step(firm, rng_u, cfg_u, hooks = s2_hooks)
+    assert_true(res_2$paid_tries <= 3L, "Firm at R = 2 makes at most 2 paid + 1 credit try")
+    if (!res_2$arch_accepted && res_2$comp_accepted == 0L) {
+      assert_identical(res_2$firm$resources, -1L, "Stuck firm at R = 2 ends at R = -1")
+    }
   }
 }
 assert_identical(max(one_try), 1L, "At most one paid try after one sale at the ceiling")
@@ -292,8 +324,11 @@ hk_z   <- make_s2_hooks(trk_z)
 inno_z <- list(paid_tries = 0L, comp_accepted = 0L, arch_accepted = FALSE)
 assert_true(with_zero_rng_guard(rng_z, hk_z$can_attempt_arch(firm_z, cfg_3)),
             "can_attempt_arch draws nothing")
+# The post hook only adds the try-count mark used by the one-credit-try rule
+firm_m <- firm_z
+firm_m$s2_paid_mark <- firm_z$cum_paid_tries
 assert_identical(with_zero_rng_guard(rng_z, hk_z$post_firm_innovate(firm_z, inno_z, 0L, 1L, cfg_3)),
-                 firm_z, "post_firm_innovate draws nothing and returns firm unchanged")
+                 firm_m, "post_firm_innovate draws nothing and changes only the try-count mark")
 
 # 5b. Whole runs: same initial world, no search_coopt or entry draws in Exp 1
 for (s in inv_seeds) {

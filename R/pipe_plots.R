@@ -252,3 +252,30 @@ plot_m3 <- function(m3_summary) {
     labs(x = "Mean over worlds (95% CI)", y = NULL) +
     theme_report()
 }
+
+#' One firm's resources under the search-debt rule
+#'
+#' Each period shows resources after sales (open point) and after search
+#' (filled point). Drops below zero are tries on credit; the dashed line is -D.
+plot_debt_example <- function(ex) {
+  d <- ex |>
+    dplyr::select(t, after_sales = resources_before, after_search = resources_after, paid_tries) |>
+    tidyr::pivot_longer(c(after_sales, after_search), names_to = "step", values_to = "R") |>
+    dplyr::mutate(x = t + dplyr::if_else(step == "after_sales", -0.2, 0.2)) |>
+    dplyr::arrange(x)
+  floor_d <- -ex$debt_limit[1]
+  ggplot(d, aes(x, R)) +
+    geom_hline(yintercept = 0, colour = INK_SOFT, linewidth = 0.4) +
+    geom_hline(yintercept = floor_d, colour = SWITCH_COL[["S2"]], linetype = "dashed", linewidth = 0.6) +
+    annotate("text", x = min(d$x), y = floor_d, label = str_glue("floor \u2212D = {floor_d}"),
+             hjust = 0, vjust = 1.5, size = 3.2, colour = INK_SOFT) +
+    geom_step(colour = INK_SOFT, linewidth = 0.5) +
+    geom_point(aes(shape = step, fill = step), size = 2.6, colour = SWITCH_COL[["S2"]], stroke = 0.9) +
+    scale_shape_manual(values = c(after_sales = 21, after_search = 21),
+                       labels = c(after_sales = "After sales", after_search = "After search")) +
+    scale_fill_manual(values = c(after_sales = "white", after_search = SWITCH_COL[["S2"]]),
+                      labels = c(after_sales = "After sales", after_search = "After search")) +
+    scale_x_continuous(breaks = scales::breaks_pretty()) +
+    labs(x = "Period", y = "Resources R") +
+    theme_report()
+}

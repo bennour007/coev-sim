@@ -1,0 +1,335 @@
+---
+title: "After the reviews: what holds, what to fix, what to run next"
+subtitle: "Reassessment of the choice noise, search debt and co-option study"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    theme: cosmo
+    embed-resources: true
+    fig-align: center
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+pacman::p_load(targets, tidyverse, gt, scales)
+source("R/pipe_plots.R")
+source("R/next_plots.R")
+knitr::opts_chunk$set(dev = "ragg_png", dpi = 150, fig.width = 9, fig.height = 4.2)
+
+# Every number comes from the pipeline store; nothing is simulated here
+cell_means    <- tar_read(cell_means)
+cell_diffs    <- tar_read(cell_diffs)
+phase_effects <- tar_read(phase_effects)
+slow_exit     <- tar_read(slow_exit_test)
+no_exit       <- tar_read(no_exit_test)
+tie_test      <- tar_read(tie_test)
+bench_summary <- tar_read(bench_summary)
+bench_effects <- tar_read(bench_effects)
+m3_frozen     <- tar_read(m3_frozen)
+m3_lottery    <- tar_read(m3_lottery)
+chk_world     <- tar_read(chk_world)
+
+# Published Figure 3 values, read by eye (defined in R/pipe_checks.R)
+source("R/pipe_design.R")
+source("R/pipe_checks.R")
+
+num <- function(x, d = 3) {
+  str_replace(formatC(round(x, d) + 0, format = "f", digits = d), "^-", "\u2212")
+}
+pick_row <- function(tbl, ...) {
+  out <- filter(tbl, ...)
+  stopifnot(nrow(out) == 1L)
+  out
+}
+with_ci <- function(r, d = 3) str_glue("{num(r$mean, d)} [{num(r$lo, d)}, {num(r$hi, d)}]")
+pct     <- function(x, d = 0) str_c(num(100 * x, d), "%")
+
+# Shortcuts into the follow-up tables
+surv  <- function(set, s, e, m = "leader_quality_T", tbl = slow_exit) {
+  pick_row(tbl, setting == set, scenario == s, effect == e, metric == m)
+}
+phase <- function(s, k, v = "100") pick_row(phase_effects, scenario == s, phase == k, variant == v,
+                                            metric == "hist_regret")
+bench <- function(s, m, v = "000") pick_row(bench_summary, scenario == s, variant == v, metric == m)
+beff  <- function(s, v, m = "gap") pick_row(bench_effects, scenario == s, variant == v, metric == m)
+froz  <- function(s, v, m) pick_row(m3_frozen, scenario == s, variant == v, metric == m)
+share_kept <- function(set, s) surv(set, s, "kept")$mean / surv(set, s, "noise")$mean
+exp2  <- c("30-60-90", "15-60-105", "45-60-75")
+range_of <- function(x, d = 3) str_c(num(min(x), d), " to ", num(max(x), d))
+```
+
+# Bottom line {.unnumbered}
+
+Two independent reviews checked `report.html` against the code and the stored data. The second reviewer re-ran its checks with the engine. This page adds those checks to the pipeline, extends them, and sets out what to do next. Each result compares the same `r n_distinct(chk_world$seed)` worlds with and without a change.
+
+1. **The code is sound, but the report reads it wrongly in places.** The engine follows the spec, and every stored number was reproduced. Four claims in the report are wrong as written, and several overstate the evidence (section 1).
+2. **The main result needs a new explanation.** Noise helps mainly because it keeps rival firms in the market. They can take over when the leader's quality declines, which happens under flat demand. Without noise, letting firms survive ten periods without sales gives `r pct(share_kept("entry", "1/F"))` of the noise gain under constant flat demand with entry. It gives `r pct(min(map_dbl(exp2, \(s) share_kept("exp2", s))))`–`r pct(max(map_dbl(exp2, \(s) share_kept("exp2", s))))` in Experiment 2. Noise still adds to the gain when firms are kept longer (section 2.2).
+3. **Selection is not worse than chance by the current measure.** Firms that were once superior exit *less* often than random exit would imply, in all eight scenarios. The measure still cannot separate good selection from bad. A more direct measure is the share of exiting firms that were better than the leader when they left: `r pct(min(filter(bench_summary, variant == "000", metric == "better_than_leader")$mean), 1)` to `r pct(max(filter(bench_summary, variant == "000", metric == "better_than_leader")$mean), 1)` (section 2.3).
+4. **The baseline does not match the published levels in Experiment 1 either.** At focus 0.5 we get `r num(pick_row(cell_means, scenario == "0.5", variant == "000", metric == "n_firms_T")$mean, 1)` surviving firms; the published figure shows about 2.2. Get the original authors' rules before the large run (section 2.4).
+5. **Recommended order:** ask the original authors; correct the report with tables the pipeline already has; take three decisions; make small code additions; then run the 2,000-world version (section 4).
+
+# What the reviews found
+
+Review 1 (`results/review_1_methodology.md`) looked at concepts and design. Review 2 (`results/review_2_code_check.md`) tested each issue against the code and data and added five issues of its own. Where I reproduced their numbers in the pipeline, they matched exactly. The table below sorts the report's claims by verdict. Numbers marked *R2* come from review 2's own runs and are not yet in the pipeline.
+
+```{r}
+#| label: tbl-scorecard
+#| tbl-cap: "The report's main claims after both reviews."
+tribble(
+  ~Verdict, ~Claim, ~Evidence,
+  "✗ Wrong", "Noise leaves a better leader \"when demand shifts\".",
+  str_glue("At the end of the two middle phases the gain is near zero, e.g. {with_ci(phase('30-60-90', 2))} in regret. The largest gain needs no shift: {with_ci(surv('entry', '1/F', 'noise', 'final_hist_regret'))} under constant flat demand."),
+  "✗ Wrong", "The model \"often eliminates\" once-superior firms, read as a selection failure.",
+  str_glue("Random exit would give a higher rate in all eight scenarios (S0, flat: {num(bench('1/F', 'observed')$mean)} against {num(bench('1/F', 'random')$mean)})."),
+  "✗ Wrong", "\"One known gap to the published model\" (Experiment 2).",
+  "Experiment 1 levels differ too: fewer firms at 0.5 and 0.7, higher modularity everywhere.",
+  "✗ Wrong", "M-3 replays fix the starting firms.",
+  str_glue("Each firm's second starting design is redrawn in every replay. Freezing it lowers leader entropy under flat tastes from {num(froz('1/F', '000', 'redrawn')$mean, 2)} to {num(froz('1/F', '000', 'frozen')$mean, 2)}."),
+  "✗ Wrong", "Noise raises the killed-superior rate under flat tastes (\"one exception\").",
+  str_glue("Against random exit, noise lowers it there too: {with_ci(beff('1/F', '100'))}."),
+  "~ Soften", "Noise has \"by far the largest effects\".",
+  "True only at the chosen strengths; the three switches are not on a common scale. With noise, 31% of buyers pick their own best product in 30-60-90 (R2).",
+  "~ Soften", "Search debt \"barely matters\".",
+  "Holds at D = 3. At D = 10 and 70 there are small effects of mixed sign (R2).",
+  "~ Soften", "Co-option gives \"no detectable gain in quality\".",
+  "Holds for the polarised-to-flat order only. With the order reversed, final regret falls by 0.058 [0.033, 0.084] (R2).",
+  "~ Soften", "Co-option lowers modularity.",
+  "The sign is built in: a co-option widens a component's reach without adding one. Only the size is a finding.",
+  "~ Soften", "Lower modularity is the price of noise.",
+  "The leader's own modularity falls in Experiment 2; at 0.5 in Experiment 1 it is mostly a change in which firms are averaged (R2).",
+  "~ Soften", "\"Incumbent renewal\".",
+  "The measure has no condition on change, so it measures persistence. At the first shift the leader does no better than the runner-up (R2).",
+  "~ Soften", "The mechanisms \"mostly add up\".",
+  "Not contradicted, but weakly tested: 11 of 128 interaction intervals exclude zero, against 6.4 expected by chance.",
+  "✓ Stands", "Noise keeps more firms alive.",
+  str_glue("Also more firms with sales, in every scenario: +{num(min(filter(slow_exit, effect == 'noise', metric == 'n_sellers_T')$mean), 1)} to +{num(max(filter(slow_exit, effect == 'noise', metric == 'n_sellers_T')$mean), 1)}."),
+  "✓ Stands", "Historical regret does not show that the best product was eliminated.",
+  "Confirmed; the table of who held the best-ever quality stays.",
+  "✓ Stands", "The order of the regimes in survival and modularity; exact nesting; the C++ engine.",
+  "Confirmed by both reviews."
+) |>
+  gt(groupname_col = "Verdict") |>
+  cols_width(Claim ~ px(300)) |>
+  tab_options(table.font.size = px(13), row_group.font.weight = "bold")
+```
+
+# New evidence
+
+The pipeline has a new section, "review follow-up", that runs these checks. It leaves the core model and the locked measures unchanged. Wherever the new runs repeat a stored cell, the pipeline checks that they reproduce it exactly.
+
+## Where noise helps
+
+```{r}
+#| label: fig-where
+#| fig-cap: "Noise lowers historical regret only when demand is flat or fully polarised. Blue: the three Experiment 2 schedules, at the last period of each phase. Orange: entry with constant demand, at period 120. Above zero means noise helps."
+#| fig-height: 4.4
+plot_where_noise_helps(phase_effects, slow_exit)
+```
+
+The report credits the shifts in demand. The data point to the type of demand:
+
+- **No gain at moderate or mixed demand,** with or without shifts. With constant demand and entry, regret changes by `r with_ci(surv("entry", "0.5", "noise", "final_hist_regret"))` at 0.5 and `r with_ci(surv("entry", "mixed", "noise", "final_hist_regret"))` under mixed demand.
+- **A large gain under flat demand,** largest when demand never shifts: `r with_ci(surv("entry", "1/F", "noise", "final_hist_regret"))`.
+- **A gain under polarised demand:** at the end of the first phase in two of the three schedules, and under constant 1.0. On average quality this is real, but it says little about buyers. Under polarised demand each buyer already gets close to the best product on the dimension they care about. Review 2 found no gain for them, or a slight loss.
+
+## Noise or patience?
+
+If noise works by keeping rivals alive, then keeping them alive without noise should do much of the same. The test lets firms survive 10 periods without sales instead of 3. It runs with and without noise, in a 2 × 2 design within each world.
+
+```{r}
+#| label: fig-patience
+#| fig-cap: "Gain in the leader's average quality at T against S0. Without noise, slower exit gives most of the gain where demand is flat. Under constant polarised demand only noise helps. Black diamond: both changes together."
+#| fig-height: 5
+plot_noise_vs_patience(slow_exit)
+```
+
+- **Flat demand:** slower exit alone gives `r pct(share_kept("entry", "1/F"))` of the noise gain with entry, and `r pct(share_kept("exp1", "1/F"))` in Experiment 1. The two overlap: their interaction is `r with_ci(surv("entry", "1/F", "interaction"))` with entry.
+- **Noise adds to slower exit in two of the three Experiment 2 schedules:** for example `r with_ci(surv("exp2", "45-60-75", "both_minus_kept"))` in 45-60-75.
+- **Under constant polarised demand only noise helps:** `r with_ci(surv("entry", "1.0", "noise"))`, against `r with_ci(surv("entry", "1.0", "kept"))` for slower exit.
+- **It is not about the number of sellers.** In Experiment 2, slower exit adds about one firm with sales (`r with_ci(surv("exp2", "30-60-90", "kept", "n_sellers_T"), 1)` in 30-60-90); noise adds about fourteen. What matters is that rivals stay in the market and can take over. Review 2 found that under flat demand the leader's own search lowers its average quality. A component change is kept if it improves the one target characteristic, even when others fall.
+- **No exit at all** (Experiment 1) gives a similar picture. The leader is better under flat tastes (`r with_ci(surv("exp1", "1/F", "kept", tbl = no_exit))`) and at 0.5, and no better elsewhere.
+
+**Part of the flat-demand result depends on a rule the paper does not state.** Under flat demand every characteristic ties as the search target. The code picks one at random each period. Adding 10^−6^ to each buyer's favourite characteristic breaks those ties:
+
+```{r}
+#| label: tbl-ties
+#| tbl-cap: "Effect of noise on the leader's average quality at T, with ties in the search target (as in the code) and without them."
+setting_lab <- c(exp1 = "Experiment 1, flat", exp2 = "Experiment 2, 30-60-90",
+                 entry = "Entry, constant flat")
+tie_test |>
+  filter(metric == "leader_quality_T") |>
+  mutate(value = with_ci(pick(everything())),
+         tie_probe = if_else(tie_probe, "Ties broken", "Ties (current)"),
+         Setting = factor(setting_lab[setting], setting_lab)) |>
+  select(Setting, tie_probe, value) |>
+  pivot_wider(names_from = tie_probe, values_from = value) |>
+  arrange(Setting) |>
+  gt() |>
+  tab_options(table.font.size = px(13))
+```
+
+The gain survives but shrinks by roughly a third to a half. The tie rule should be a stated assumption, with the near-flat runs as a sensitivity check.
+
+## Selection against chance
+
+The benchmark keeps the timing and number of exits and each firm's history. It then asks what the rate would be if each exiting firm were drawn at random from the firms that could have exited at that moment.
+
+```{r}
+#| label: fig-benchmark
+#| fig-cap: "Once-superior firms exit less often than random exit would imply, in all eight scenarios (S0)."
+#| fig-height: 4
+plot_benchmark(bench_summary)
+```
+
+Do not read this as "selection works well". A firm sells only if it is some buyer's best product, so surviving and ranking high are nearly the same thing. A more direct measure of a selection mistake is the share of exiting firms that were better than the leader at the moment they left:
+
+```{r}
+#| label: tbl-benchmark
+#| tbl-cap: "Selection measures in S0, and the change caused by each mechanism, measured against random exit. Below zero means once-superior firms exit less often than chance relative to S0."
+bench_summary |>
+  filter(variant == "000") |>
+  select(scenario, metric, mean) |>
+  pivot_wider(names_from = metric, values_from = mean) |>
+  left_join(
+    bench_effects |>
+      filter(metric == "gap") |>
+      mutate(value = with_ci(pick(everything()))) |>
+      select(scenario, variant, value) |>
+      pivot_wider(names_from = variant, values_from = value, names_prefix = "v"),
+    by = "scenario"
+  ) |>
+  mutate(scenario = scenario_factor(scenario)) |>
+  arrange(scenario) |>
+  transmute(Scenario = scenario, Observed = num(observed), Random = num(random),
+            `Exiting firm better than leader` = pct(better_than_leader, 1),
+            `S1 noise` = v100, `S2 debt` = v010) |>
+  gt() |>
+  tab_spanner("Against random exit", c(`S1 noise`, `S2 debt`)) |>
+  tab_options(table.font.size = px(13))
+```
+
+Against chance, noise lowers the rate everywhere, so the flat-tastes "exception" in the report goes away. Debt raises it at 0.5, 0.7, 1.0, mixed and 45-60-75. Exits of firms better than the leader are rare under moderate and mixed demand, and most common in 45-60-75 and under polarised demand.
+
+## The baseline against the published model
+
+```{r}
+#| label: fig-published
+#| fig-cap: "Experiment 1 at t = 30: this replication against the published Figure 3. The ordering matches, the levels do not. Published values are read by eye, to about 0.1 firms and 0.005 modularity."
+#| fig-height: 3.8
+plot_published(cell_means, PUBLISHED_FIG3)
+```
+
+Our G0 gate tested only the ordering of the regimes, and the ordering matches. The levels do not: we keep fewer firms at 0.5 and 0.7, and modularity is higher in all four regimes. The published model keeps more firms exactly where the noise effect is largest. The Experiment 2 firm counts also differ. Review 2 tried twelve combinations of exit timing and counting time, and none reproduces the published curve. The paper does not state its tie rule, so the cause cannot be found from the text. This is the main reason to contact the authors before the large run.
+
+## Path-dependence replays
+
+```{r}
+#| label: fig-replays
+#| fig-cap: "Who leads at T across 10 replays of the same world. Freezing the hidden half of the starting landscape makes the leader much more predictable under flat tastes. Dashed line: the value expected if the leader were a pure lottery among seven firms."
+#| fig-height: 4
+plot_replays(m3_frozen, m3_lottery)
+```
+
+- **Fixed in each replay:** the buyers, and each initial firm's first starting design.
+- **Redrawn:** the score of each firm's second starting design, and every later random event.
+- **Freezing the second design** lowers entropy under flat tastes from `r with_ci(froz("1/F", "000", "redrawn"), 2)` to `r with_ci(froz("1/F", "000", "frozen"), 2)`. Under flat tastes, almost half of the measured contingency came from the redrawn landscape.
+- **With 10 replays, a pure lottery scores `r num(m3_lottery, 2)`, not 1.** Review 2 recommends 50 replays, where a lottery scores about 0.97.
+- **Even when frozen, the replays show contingency, not path dependence.** Path dependence would also need evidence of self-reinforcement: an early lead that is amplified. That needs a new test.
+
+# What the study can claim now
+
+These five sentences can replace the report's summary. Each one is supported by tables already in the pipeline.
+
+1. **The original model keeps firms that rank high and drops the rest.** Once-superior firms exit less often than random exit would imply. Exiting firms are rarely better than the leader when they leave (`r pct(min(filter(bench_summary, variant == "000", metric == "better_than_leader")$mean), 1)`–`r pct(max(filter(bench_summary, variant == "000", metric == "better_than_leader")$mean), 1)` of exits).
+2. **Under flat demand, the market leader's own search lowers its average quality, and quick exit removes the rivals that could replace it.** Keeping rivals alive, through noisy choice or slower exit, gives a better leader at the end.
+3. **Noisy choice keeps many more firms selling in every scenario. It improves the leader's average quality only under flat or polarised demand.** Under moderate and mixed demand it gives no gain.
+4. **At the chosen strengths, search debt and co-option change final quality little in the polarised-to-flat sequence.** Co-option lowers modularity by construction.
+5. **The ordering of demand regimes replicates the published model, but the levels do not.** All results are conditional on rules the paper leaves unstated.
+
+# Next steps
+
+```{r}
+#| label: tbl-roadmap
+#| tbl-cap: "Recommended order. Size is the amount of change: small = text or one table, medium = a new pipeline function, large = engine code with tests."
+tribble(
+  ~Step, ~What, ~Why, ~Size, ~Needs,
+  "1", "Ask Frenken and Romagnoli for code, or their rules on ties in choice and search target, when firms are counted, and when exit happens",
+  "The baseline levels differ in both experiments; every result is relative to the baseline", "small", "Author",
+  "2", "Correct report.qmd: the five wrong claims and the softenings in section 5, plus the new figures here",
+  "External reviewers would find these errors", "small", "-",
+  "3", "Decide M-2, M-4 and M-3 (section 6)",
+  "Locked or open definitions are involved", "small", "Author",
+  "4", "Add to the main pipeline: firms with sales, leader persistence by shift with a runner-up baseline, effects by phase for all three switches",
+  "Replaces measures that mislead", "medium", "-",
+  "5", "Add the freeze switch to the C++ engine and rerun M-3 with 50 replays",
+  "The R core takes 10 CPU-minutes for 10 replays; 50 replays need C++", "large", "-",
+  "6", "Add cells: reversed demand order; D = 10 and 70; co-option always on; near-flat demand",
+  "Tests whether the debt and co-option nulls are general", "medium", "-",
+  "7", "Add buyer-obtained quality (the quality each buyer gets on their own scale)",
+  "Average quality misleads under polarised demand", "large", "-",
+  "8", "Test self-reinforcement: give one firm a small early lead and track whether it grows",
+  "Needed before any claim of path dependence", "large", "Author (new rule)",
+  "9", "Run prod (2,000 worlds) after steps 1-3",
+  "Narrower intervals; only worth it once the baseline is settled", "small", "Author"
+) |>
+  gt() |>
+  cols_width(What ~ px(330), Why ~ px(260)) |>
+  tab_options(table.font.size = px(13))
+```
+
+Steps 2 and 4 do not depend on the authors' reply and can start now. If the reply changes a baseline rule, the pipeline re-runs everything affected with one command (about 3 minutes in dev mode plus about 5 minutes for these checks).
+
+# Tight improvements to the report
+
+```{r}
+#| label: tbl-rewrites
+#| tbl-cap: "Replacement text for report.qmd."
+tribble(
+  ~Where, ~Now, ~Replace_with,
+  "Summary 1", "The original model often eliminates firms that were once among the best.",
+  "Once-superior firms exit less often than random exit would imply; exiting firms are rarely better than the leader when they leave.",
+  "Summary 2, section 4.2", "When demand shifts, it also leaves a better leader at the end.",
+  "Under flat demand it leaves a better leader, mainly because rivals stay in the market; under moderate and mixed demand there is no gain.",
+  "Section 2", "One known gap to the published model.",
+  "Two known gaps: Experiment 1 levels (fewer firms at 0.5 and 0.7, higher modularity) and Experiment 2 firm counts. The paper does not state its tie or counting rules.",
+  "Section 6", "The starting consumers and firms are fixed, and only the later random events vary.",
+  "Buyers and each firm's first starting design are fixed; the second starting design and all later random events vary.",
+  "Section 4.2", "Under flat tastes it rises (one exception).",
+  "Under flat tastes the raw rate rises, but measured against random exit it falls, as everywhere else.",
+  "Sections 4.2-4.4", "\"by far the largest\"; \"barely matters\"; \"no detectable gain\"",
+  "Add \"at the chosen strengths\" and \"in the polarised-to-flat sequence\".",
+  "Measure names", "Incumbent renewal rate",
+  "Incumbent persistence rate (pending M-4)."
+) |>
+  rename(`Replace with` = Replace_with) |>
+  gt() |>
+  cols_width(Now ~ px(260), `Replace with` ~ px(360)) |>
+  tab_options(table.font.size = px(13))
+```
+
+# Decisions for you
+
+1. **Contact the original authors (step 1).** I can draft the message.
+2. **M-2, killed-superior rate (locked).** My recommendation: keep it, but always print the random-exit benchmark beside it, and treat worlds with no exit as missing. Add "exiting firm better than the leader" as a second measure. Only replacing M-2 as the primary measure would change the locked decision.
+3. **M-4, renewal (locked).** My recommendation: rename it "persistence", report each shift separately with the runner-up baseline, and add "changed its architecture and still leads" as the renewal measure.
+4. **M-3, replays (open).** My recommendation: freeze the hidden starting design, use 50 replays, and call the result "contingency". Only claim path dependence once the self-reinforcement test (step 8) exists.
+5. **Search-target tie rule.** My recommendation: state the current rule as an assumption in the report, and show the near-flat runs as a sensitivity check.
+6. **"Rescued by debt"** stays parked, as you asked.
+
+# Appendix: reproducing these numbers {.unnumbered}
+
+All tables come from `targets::tar_read()` in the store `_targets_coev`. The follow-up runs are in section 8 of `_targets.R`, with code in `R/pipe_checks.R` and figures in `R/next_plots.R`.
+
+- `chk_world`: S0 and S1 with exit after 3 or 10 periods, and with no exit in Experiment 1. It covers Experiments 1 and 2 and entry with constant demand (T = 120, 3 entrants per period). It also has a near-flat variant that breaks ties.
+- `bench_sim`: the random-exit benchmark for cells 000, 100 and 010. Runs cut at each exit period rebuild every firm's status at that time, and a check confirms that they reproduce the stored rate.
+- `m3_frozen_sim`: the same 40 worlds and replay seeds as `m3_sim`, run with the R core and the starting design frozen.
+- Seeds 20001–`r format(20000L + n_distinct(chk_world$seed))`, dev mode. Intervals are 95% t-intervals on paired differences, not corrected for multiple comparisons.

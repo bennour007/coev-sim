@@ -102,3 +102,19 @@ Recommendation: make leader entropy the primary measure and report Jaccard overl
 - Historical regret is not evidence of elimination in Exp 1: the best-ever quality almost always belonged to a firm still alive, often the leader itself (target `best_ever_holder`). In Exp 2 it usually belonged to an exited firm.
 - The Exp 2 firm-count gap to the published Figure 6 remains (see `tests/test_g0.R`).
 - S1 is off if either `mu` or `delta` is 0. Loading the S3 hooks switches S3 on unless `extra = list(fixed_p_c = 0)`.
+
+## Changes on 2026-12-21 (author's request)
+
+- **D-4 search debt rule revised by the author.** A firm with R > 0 pays for tries as in S0. A firm with R <= 0 may make at most one try on credit per period, and never below -D (D = 3). A firm at -D cannot search until sales repay part of the debt. The previous rule let a firm keep trying within one period down to -D. Implemented in `R/ext_debt.R` (gate plus a per-period try mark set by the post-innovation hook, no core edit) and in `src/coev_engine.cpp`. `tests/test_s2.R` and `tests/test_fast.R` pass: the C++ engine is identical() to the R core under the new rule, and D = 0 is still identical() to S0. **The locked record (khawarzm/) and docs/model_and_experiment_spec.md still describe the old rule; the author should update them.**
+- **Prod mode is now 10,000 worlds per cell**, as in the paper (dev stays 200). Review checks (`chk_*`, `bench_*`) use 2,000 worlds in prod because they run slow R-level code; M-3 uses 200 worlds.
+- **Pipeline restructured for 10,000 worlds.** One branch now runs all 8 factorial cells on one batch of worlds (250 in prod, 25 in dev). Period data are kept as per-batch sums (n, sum, sum of squares), and world-paired period differences are formed inside the branch; raw period rows would need about 4 GB for Experiment 2 alone. `stats_to_ci()` reproduces `mean_ci()` exactly (checked on a test batch).
+- **New comparison with the published figures** (`R/paper_compare.R`, report section "Our baseline against the published model"): values read by eye from Figures 3 to 7, a point-by-point scorecard, our figures in the paper's layout, the distribution of surviving firms, and two other readings of the Exp 2 measures (count after entry; leader share of all consumers).
+- **Figure 5A reading.** The paper's caption says the data are for "firms that successfully innovate in every period"; for such firms attempts since the last success equal attempts within the period. Our within-period count matches the published values (dev: 3 of 4 regimes); the across-period count does not (67 to 203 against 10 to 38). Both are now recorded (`attempts_within`, `attempts`).
+
+## Prod run, 2026-12-21 (10,000 worlds per cell)
+
+- Full prod run from a dev store: 1 h 09 min wall time on 12 workers, 2,418 targets, no errors. The world audit passed all 10 checks.
+- Worker time: exp1_sim 1 h 42 min, exp2_sim 2 h 23 min, sens_sim 1 h 37 min, d7_sim 14 min, m3_sim 5 min, m3_frozen_sim (R core) 46 min, best_ever_holder 14 min.
+- After the switch to the extended engine (`src/coev_engine_ext.diff`), the benchmark and frozen replays reran in 3 min (397 targets). The results are identical to the slow versions (`tests/test_fast_ext.R`, 568 assertions).
+- Replication: 12 of 69 published points lie within our 95% CI plus the reading error (27 of 69 at 200 worlds; the intervals narrowed and the means did not move). Under flat tastes all 10,000 worlds end with one firm (published mean 1.2). In Exp 2 the final count is 7.6 against 13.6 published. Fig 5A (attempts within the period) matches in all 4 regimes.
+- The report prose still describes the 200-world run and the old D-4 rule; its tables and figures are 10,000-world.
