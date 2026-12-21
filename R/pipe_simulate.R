@@ -30,8 +30,8 @@ run_test_suite <- function(suite_file, code_files) {
 }
 
 #' Stop the pipeline unless every suite passed
-check_gate <- function(test_results) {
-  if (nrow(test_results) != 5L || !all(test_results$passed)) {
+check_gate <- function(test_results, n_suites = 5L) {
+  if (nrow(test_results) != n_suites || !all(test_results$passed)) {
     failed <- test_results$suite[!test_results$passed]
     stop("Verification gate failed: ", paste(failed, collapse = ", "))
   }
@@ -39,6 +39,10 @@ check_gate <- function(test_results) {
 }
 
 #' Simulate one world and reduce it to one summary row and T period rows
+#'
+#' Returns plain named lists of columns, not tibbles: building two tibbles per
+#' world was about half of an Exp 1 world's time. `simulate_cell()` binds the
+#' lists of all its worlds into one tibble with `bind_columns()`.
 simulate_world <- function(seed, cfg, symbol) {
   rec <- run_world_fast(seed, cfg, record = TRUE, symbol = symbol)
   run <- rec$run
@@ -50,7 +54,7 @@ simulate_world <- function(seed, cfg, symbol) {
   ren  <- ob$renewal_df$renewed
   ren[is.na(ob$renewal_df$pre_leader_id)] <- NA
 
-  world <- tibble::tibble(
+  world <- list(
     seed                 = seed,
     n_firms_T            = pm$n_firms[t_n],
     modularity_T         = pm$modularity[t_n],
@@ -89,8 +93,8 @@ simulate_world <- function(seed, cfg, symbol) {
   # Entry happens at the end of a period, and only if something was sold
   entrants <- if (isTRUE(cfg$allow_entry)) cfg$n_entrants * (pm$total_sales > 0L) else 0L
 
-  period <- tibble::tibble(
-    seed           = seed,
+  period <- list(
+    seed           = rep(seed, length(pm$t)),
     t              = pm$t,
     n_firms        = pm$n_firms,
     # Two other ways to read the paper's measures (open issues O7 and O10)
@@ -149,10 +153,27 @@ simulate_cell <- function(row, symbol) {
   cfg  <- row_config(row)
   sims <- lapply(batch_seeds(row$batch, row$per_batch), simulate_world, cfg = cfg, symbol = symbol)
   tag  <- function(part) {
-    dplyr::bind_rows(lapply(sims, `[[`, part)) |>
-      dplyr::mutate(scenario = row$scenario, variant = row$variant, .before = 1)
+    bind_columns(lapply(sims, `[[`, part), scenario = row$scenario, variant = row$variant)
   }
   list(world = tag("world"), period = tag("period"))
+}
+
+#' Bind the column lists of many worlds into one tibble
+#'
+#' Same result as `dplyr::bind_rows()` on one tibble per world: each column is
+#' concatenated across worlds, with the usual type promotion (logical <
+#' integer < double). `scenario` and `variant` are added as the first columns.
+bind_columns <- function(parts, scenario, variant) {
+  cols <- names(parts[[1]])
+  out  <- lapply(stats::setNames(cols, cols), function(col) {
+    unlist(lapply(parts, `[[`, col), use.names = FALSE)
+  })
+  # Every world must have the same columns, each with one value per row
+  same_shape <- function(p) identical(names(p), cols) && all(lengths(p) == length(p[[1]]))
+  stopifnot(all(vapply(parts, same_shape, logical(1))))
+  n <- length(out[[1]])
+  tibble::new_tibble(c(list(scenario = rep(scenario, n), variant = rep(variant, n)), out),
+                     nrow = n)
 }
 
 #' Simulate one design row (one variant, scenario and seed batch)

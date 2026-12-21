@@ -21,26 +21,28 @@ execute:
 #| label: setup
 #| include: false
 pacman::p_load(targets, tidyverse, gt, scales)
-source("R/pipe_plots.R")
-source("R/next_plots.R")
+# Reports live in subfolders: paths are taken from the project root
+STORE <- here::here(tar_config_get("store", config = here::here("_targets.yaml")))
+source(here::here("R/pipe_plots.R"))
+source(here::here("R/next_plots.R"))
 knitr::opts_chunk$set(dev = "ragg_png", dpi = 150, fig.width = 9, fig.height = 4.2)
 
 # Every number comes from the pipeline store; nothing is simulated here
-cell_means    <- tar_read(cell_means)
-cell_diffs    <- tar_read(cell_diffs)
-phase_effects <- tar_read(phase_effects)
-slow_exit     <- tar_read(slow_exit_test)
-no_exit       <- tar_read(no_exit_test)
-tie_test      <- tar_read(tie_test)
-bench_summary <- tar_read(bench_summary)
-bench_effects <- tar_read(bench_effects)
-m3_frozen     <- tar_read(m3_frozen)
-m3_lottery    <- tar_read(m3_lottery)
-chk_world     <- tar_read(chk_world)
+cell_means    <- tar_read(cell_means, store = STORE)
+cell_diffs    <- tar_read(cell_diffs, store = STORE)
+phase_effects <- tar_read(phase_effects, store = STORE)
+slow_exit     <- tar_read(slow_exit_test, store = STORE)
+no_exit       <- tar_read(no_exit_test, store = STORE)
+tie_test      <- tar_read(tie_test, store = STORE)
+bench_summary <- tar_read(bench_summary, store = STORE)
+bench_effects <- tar_read(bench_effects, store = STORE)
+m3_frozen     <- tar_read(m3_frozen, store = STORE)
+m3_lottery    <- tar_read(m3_lottery, store = STORE)
+chk_world     <- tar_read(chk_world, store = STORE)
 
 # Published Figure 3 values, read by eye (defined in R/pipe_checks.R)
-source("R/pipe_design.R")
-source("R/pipe_checks.R")
+source(here::here("R/pipe_design.R"))
+source(here::here("R/pipe_checks.R"))
 
 num <- function(x, d = 3) {
   str_replace(formatC(round(x, d) + 0, format = "f", digits = d), "^-", "\u2212")
@@ -327,7 +329,7 @@ tribble(
 
 # Appendix: reproducing these numbers {.unnumbered}
 
-All tables come from `targets::tar_read()` in the store `_targets_coev`. The follow-up runs are in section 8 of `_targets.R`, with code in `R/pipe_checks.R` and figures in `R/next_plots.R`.
+All tables come from `targets::tar_read(, store = STORE)` in the store `_targets_coev`. The follow-up runs are in section 8 of `_targets.R`, with code in `R/pipe_checks.R` and figures in `R/next_plots.R`.
 
 - `chk_world`: S0 and S1 with exit after 3 or 10 periods, and with no exit in Experiment 1. It covers Experiments 1 and 2 and entry with constant demand (T = 120, 3 entrants per period). It also has a near-flat variant that breaks ties.
 - `bench_sim`: the random-exit benchmark for cells 000, 100 and 010. Runs cut at each exit period rebuild every firm's status at that time, and a check confirms that they reproduce the stored rate.

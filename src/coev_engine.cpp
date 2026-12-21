@@ -5,6 +5,8 @@
 // The R core is the reference. This file must reproduce it bit for bit on the
 // same seed: same draws on the same five L'Ecuyer streams, same order, same
 // floating-point operations. tests/test_fast.R enforces this with identical().
+// Two options are off unless asked for: the exit pool output (config element
+// "exit_pool") and the M-3 frozen start (config element m3_freeze_init_1bit).
 // Where R sums in extended precision (sum, mean, colMeans) so does this file.
 // =============================================================================
 #include <Rcpp.h>
@@ -16,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #ifndef FCONE
@@ -329,6 +332,10 @@ struct Observer {
   std::vector<FirmObs> f;
   double max_hist = R_NegInf;
   ivec leader, n_exits, n_ks;
+  // Exit pool for the random-exit benchmark: firms that could have exited at t
+  // (on the market for at least `thr` periods) and how many were ever superior
+  ivec n_elig, n_elig_sup;
+  int thr = 0;
   dvec trail, leader_W, max_alive, max_hist_t, gap, regret, mean_pc;
   std::vector<SEXP> dummy;
   List surv_ids, surv_W_rank, surv_borda_rank;
@@ -361,10 +368,26 @@ struct Observer {
       for (int i = 0; i < I; i++) s += W[i + (size_t)I * k];
       W_bar[k] = (double)(s / I);
     }
+    // Consumers with an identical W row get identical ranks, so each distinct
+    // row is ranked once. Rows are looked up among earlier consumers with the
+    // same modal feature, who usually share the row (review 3, change A).
+    std::vector<ivec> reps(F + 1);
     for (int i = 0; i < I; i++) {
+      const int m = (modal[i] >= 1 && modal[i] <= F) ? modal[i] : 0;
+      int src = -1;
+      for (int r : reps[m]) {
+        bool same = true;
+        for (int k = 0; k < J && same; k++) same = W[i + (size_t)I * k] == W[r + (size_t)I * k];
+        if (same) { src = r; break; }
+      }
+      if (src >= 0) {
+        for (int k = 0; k < J; k++) rk[i + (size_t)I * k] = rk[src + (size_t)I * k];
+        continue;
+      }
       for (int k = 0; k < J; k++) row[k] = W[i + (size_t)I * k];
       rank_rounded(row.data(), J, true, true, out.data(), ord);
       for (int k = 0; k < J; k++) rk[i + (size_t)I * k] = out[k];
+      reps[m].push_back(i);
     }
     for (int k = 0; k < J; k++) {
       long double s = 0.0L;
@@ -384,17 +407,23 @@ struct Observer {
       }
       strongest[k] = b;
     }
+    // Rank sums of every modal segment in one pass over consumers. Each sum
+    // still adds consumers in increasing order, so its value is unchanged
+    // (review 3, change D).
+    ivec seg_n(F, 0);
+    std::vector<long double> seg_s((size_t)F * J, 0.0L);
+    for (int i = 0; i < I; i++) if (modal[i] >= 1 && modal[i] <= F) seg_n[modal[i] - 1]++;
+    for (int k = 0; k < J; k++) {
+      for (int i = 0; i < I; i++) {
+        if (modal[i] >= 1 && modal[i] <= F) seg_s[(modal[i] - 1) + (size_t)F * k] += rk[i + (size_t)I * k];
+      }
+    }
     for (int c = 0; c < F; c++) {
       if (std::find(strongest.begin(), strongest.end(), c) == strongest.end()) continue;
       dvec seg(J), seg_rank(J);
-      int n_seg = 0;
-      for (int i = 0; i < I; i++) n_seg += modal[i] == c + 1;
+      const int n_seg = seg_n[c];
       if (n_seg > 0) {
-        for (int k = 0; k < J; k++) {
-          long double s = 0.0L;
-          for (int i = 0; i < I; i++) if (modal[i] == c + 1) s += rk[i + (size_t)I * k];
-          seg[k] = (double)(s / n_seg);
-        }
+        for (int k = 0; k < J; k++) seg[k] = (double)(seg_s[c + (size_t)F * k] / n_seg);
       } else {
         // No consumer has this modal feature: rank by a synthetic consumer
         dvec mb(I);
@@ -501,6 +530,16 @@ struct Observer {
       n_ks[ti] += o.ks_ever;
     }
     n_exits[ti] = (int)exited.size();
+    if (!n_elig.empty()) {
+      for (int k = 0; k < J; k++) {
+        const FirmObs &o = f[alive[k]];
+        int b = firms[alive[k]].birth_t;
+        if (b < t && t - b >= thr) {
+          n_elig[ti]++;
+          n_elig_sup[ti] += (o.ever_beat || o.ever_topq);
+        }
+      }
+    }
   }
 };
 
@@ -581,13 +620,34 @@ List run_world_impl(const List &c, const List &streams) {
     for (int f = 0; f < F; f++) fm.w[f] = fm.eval(f, rng[INIT]);
     fm.last_beta.assign(F, 1.0 / F);
     fm.p_c = draw_pc();
-    firms.push_back(fm);
+    firms.push_back(std::move(fm));
+  }
+
+  // M-3 frozen start, as in run_world() with m3_freeze_init_1bit = TRUE:
+  // on the "init" stream, evaluate each initial firm's flipped design so that
+  // its landscape values are fixed before the run
+  if (c.containsElementNamed("m3_freeze_init_1bit") && Rcpp::as<bool>(c["m3_freeze_init_1bit"])) {
+    rng[INIT].count++;
+    for (int j = 0; j < cfg.J0; j++) {
+      Firm &fm = firms[j];
+      const ivec keep = fm.x;
+      for (int &b : fm.x) b = 1 - b;
+      for (int f = 0; f < F; f++) fm.eval(f, rng[INIT]);
+      fm.x = keep;
+    }
   }
 
   ivec o_firms(T), o_sales(T), o_comp(T), o_paid(T), o_at(T), o_aa(T), o_ct(T), o_ca(T);
   dvec o_beta(T), o_mod(T, NA_REAL), o_res(T, NA_REAL), o_ncomp(T, NA_REAL), o_lead(T),
        o_unc(T, NA_REAL), o_win(T, NA_REAL), o_pleio(T, NA_REAL);
   Observer obs(T);
+  // The exit pool is filled only when asked for (config element "exit_pool")
+  const bool want_pool = c.containsElementNamed("exit_pool") && Rcpp::as<bool>(c["exit_pool"]);
+  if (want_pool) {
+    obs.n_elig.assign(T, 0);
+    obs.n_elig_sup.assign(T, 0);
+    obs.thr = cfg.exit_threshold;
+  }
   double hits = 0, n_buyers = 0;
   ivec log_rows;
   dvec B(I * (size_t)F), W, Wp;
@@ -678,6 +738,15 @@ List run_world_impl(const List &c, const List &streams) {
 
     // Step 3: accounting and exit
     ivec exited, surv;
+    // Taste sums of each firm's buyers in one pass over consumers. Each sum
+    // still adds buyers in increasing order, so its value is unchanged
+    // (review 3, change B).
+    std::vector<long double> buyer_beta((size_t)J * F, 0.0L);
+    for (int i = 0; i < I; i++) {
+      const int k = choice[i];
+      if (k < 0 || k >= J) continue;
+      for (int f = 0; f < F; f++) buyer_beta[f + (size_t)F * k] += B[i + (size_t)I * f];
+    }
     for (int k = 0; k < J; k++) {
       Firm &fm = firms[alive[k]];
       fm.resources += sales[k];
@@ -685,11 +754,7 @@ List run_world_impl(const List &c, const List &streams) {
       if (sales[k] > 0) {
         fm.zero_streak = 0;
         fm.ever_sold = true;
-        for (int f = 0; f < F; f++) {
-          long double s = 0.0L;
-          for (int i = 0; i < I; i++) if (choice[i] == k) s += B[i + (size_t)I * f];
-          fm.last_beta[f] = (double)(s / sales[k]);
-        }
+        for (int f = 0; f < F; f++) fm.last_beta[f] = (double)(buyer_beta[f + (size_t)F * k] / sales[k]);
       } else if (++fm.zero_streak >= cfg.exit_threshold) {
         fm.alive = false;
         fm.exit_t = t;
@@ -745,7 +810,7 @@ List run_world_impl(const List &c, const List &streams) {
         for (int f = 0; f < F; f++) fm.w[f] = fm.eval(f, rng[ENTRY]);
         fm.last_beta.assign(F, 1.0 / F);
         fm.p_c = cfg.inherit ? firms[pj].p_c : draw_pc();
-        firms.push_back(fm);
+        firms.push_back(std::move(fm));
       }
     }
   }
@@ -845,6 +910,12 @@ List run_world_impl(const List &c, const List &streams) {
   out.add("observer", ob.list());
   out.add("debt_log", log_rows);
   out.add("accuracy", dvec{hits, n_buyers});
+  if (want_pool) {
+    Out pool;
+    pool.add("n_eligible", obs.n_elig);
+    pool.add("n_eligible_superior", obs.n_elig_sup);
+    out.add("exit_pool", pool.list());
+  }
   return out.list();
 }
 

@@ -3,8 +3,9 @@
 # Pipeline: 2 x 2 x 2 factorial of choice noise (S1), search debt (S2) and
 # co-option (S3) on the Frenken & Romagnoli (2026) model
 # ==============================================================================
-# Run mode : CO_EVO_RUN_MODE=dev (200 worlds, default) or prod (10,000 worlds,
-#            as in the paper; review checks at 2,000)
+# Run mode : CO_EVO_RUN_MODE=dev (200 worlds, default), test (2,000 worlds;
+#            review checks at 1,000) or prod (10,000 worlds, as in the paper;
+#            review checks at 2,000)
 # Store    : _targets_coev (set in _targets.yaml)
 # Previous investor pipeline: git tag `pre-t5-pipeline`, store `_targets`
 # ==============================================================================
@@ -18,12 +19,10 @@ CODE_FILES <- c(
   "R/ext_noise.R", "R/ext_debt.R", "R/ext_coopt.R"
 )
 FAST_FILES <- c("R/fast_engine.R", "src/coev_engine.cpp")
-# Extended engine for two review checks: a patch on a copy of the engine, so
-# src/coev_engine.cpp (and every simulation built on it) stays untouched
-FAST_EXT_FILES <- c("R/fast_engine_ext.R", "src/coev_engine_ext.diff")
+CHECK_FILES <- c("R/pipe_checks.R", "R/pipe_checks_fast.R")
 PIPE_FILES <- c("R/pipe_design.R", "R/pipe_simulate.R", "R/pipe_aggregate.R",
-                "R/pipe_checks.R", "R/pipe_checks_ext.R", "R/paper_compare.R")
-tar_source(c(CODE_FILES, "R/fast_engine.R", "R/fast_engine_ext.R", PIPE_FILES))
+                CHECK_FILES, "R/paper_compare.R")
+tar_source(c(CODE_FILES, "R/fast_engine.R", PIPE_FILES))
 
 RUN_MODE <- Sys.getenv("CO_EVO_RUN_MODE", unset = "dev")
 REPS     <- run_mode_reps(RUN_MODE)
@@ -63,17 +62,20 @@ list(
   tar_target(tar_test_fast, run_test_suite(fast_suite, c(code_files, fast_files, engine_lib))),
   tar_target(gate, check_gate(bind_rows(tar_tests, tar_test_fast)), deployment = "main"),
 
-  # The extended engine must equal the main engine with its switches off, and
-  # the fast checks must equal the slow ones, before they are used
-  tar_target(fast_ext_files, FAST_EXT_FILES, format = "file", deployment = "main"),
-  tar_target(engine_ext_lib, build_fast_engine_ext(fast_files[2], fast_ext_files[2]),
+  # The engine's exit-pool option must leave runs unchanged, and the fast
+  # review checks must equal the slow ones, before they are used
+  # Everything tests/test_fast_checks.R sources besides the core and the engine
+  tar_target(check_files,
+             c("R/pipe_design.R", "R/pipe_simulate.R", "R/pipe_aggregate.R", CHECK_FILES),
              format = "file", deployment = "main"),
-  tar_target(fast_ext_suite, "tests/test_fast_ext.R", format = "file", deployment = "main"),
+  tar_target(fast_checks_suite, "tests/test_fast_checks.R", format = "file", deployment = "main"),
   tar_target(
-    tar_test_fast_ext,
-    run_test_suite(fast_ext_suite, c(code_files, fast_files, fast_ext_files, engine_ext_lib))
+    tar_test_fast_checks,
+    run_test_suite(fast_checks_suite, c(code_files, fast_files, check_files, engine_lib))
   ),
-  tar_target(gate_ext, check_gate_ext(gate, tar_test_fast_ext), deployment = "main"),
+  tar_target(gate_checks,
+             check_gate(bind_rows(tar_tests, tar_test_fast, tar_test_fast_checks), n_suites = 6L),
+             deployment = "main"),
 
   # ---- 2. Full factorial: Exp 1 (5 regimes) and Exp 2 (3 schedules) ----
   # One branch = one batch of worlds in one scenario, run through all 8 cells
@@ -163,7 +165,7 @@ list(
   tar_target(debt_path, debt_example(gate, engine_lib)),
 
   # ---- 7. Report: reads the tables above with tar_read(), simulates nothing ----
-  tar_target(report_files, c("report.qmd", "R/pipe_plots.R", "R/paper_compare.R", PAPER_FIGURES),
+  tar_target(report_files, c("results/report.qmd", "R/pipe_plots.R", "R/paper_compare.R", PAPER_FIGURES),
              format = "file", deployment = "main"),
   tar_target(
     report,
@@ -173,7 +175,7 @@ list(
            d7_period, coopt_share, m3_summary, m3_sim, tar_tests, tar_test_fast, world_audit,
            best_ever_holder, killed_given_exits, scorecard, survivors, debt_path)
       quarto::quarto_render(report_files[1], quiet = TRUE)
-      "report.html"
+      "results/report.html"
     },
     format = "file", deployment = "main"
   ),
@@ -191,21 +193,21 @@ list(
                c(EXP1_SCENARIOS, EXP2_SCENARIOS), REPS$n_check, REPS$per_batch),
     deployment = "main"
   ),
-  # One run per world on the extended engine (was one run per exit period)
-  tar_target(bench_sim, benchmark_exits_fast(bench_grid, gate_ext, engine_ext_lib),
+  # One run per world with the engine's exit pool (was one run per exit period)
+  tar_target(bench_sim, benchmark_exits_fast(bench_grid, gate_checks, engine_lib),
              pattern = map(bench_grid)),
   tar_target(bench_summary, summarise_benchmark(bench_sim)),
   tar_target(bench_effects, benchmark_effects(bench_sim)),
   tar_target(m3_frozen_grid, filter(m3_grid, variant %in% c("000", "100")), deployment = "main"),
-  # Frozen replays in C++ on the extended engine (was the R core)
-  tar_target(m3_frozen_sim, simulate_m3_frozen_fast(m3_frozen_grid, gate_ext, engine_ext_lib),
+  # Frozen replays in C++ (was the R core)
+  tar_target(m3_frozen_sim, simulate_m3_frozen_fast(m3_frozen_grid, gate_checks, engine_lib),
              pattern = map(m3_frozen_grid)),
   tar_target(m3_frozen, compare_frozen(filter(m3_sim, variant %in% c("000", "100")), m3_frozen_sim)),
   tar_target(m3_lottery, lottery_entropy()),
   tar_target(phase_effects, phase_end_effects(period_diffs)),
 
   # Reassessment report: reads the tables above, simulates nothing
-  tar_target(next_steps_files, c("next_steps.qmd", "R/next_plots.R", "R/pipe_plots.R"),
+  tar_target(next_steps_files, c("revision/next_steps.qmd", "R/next_plots.R", "R/pipe_plots.R"),
              format = "file", deployment = "main"),
   tar_target(
     next_steps,
@@ -213,7 +215,7 @@ list(
       list(cell_means, cell_diffs, phase_effects, slow_exit_test, no_exit_test, tie_test,
            bench_summary, bench_effects, m3_frozen, m3_lottery, chk_world)
       quarto::quarto_render(next_steps_files[1], quiet = TRUE)
-      "next_steps.html"
+      "revision/next_steps.html"
     },
     format = "file", deployment = "main"
   )

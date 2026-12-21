@@ -1,4 +1,10 @@
-.Rproj.user
+# R session and project history
 .Rhistory
 .RData
 .Ruserdata
+
+# RStudio session files
+.Rproj.user/
+
+# Archive
+_archive/

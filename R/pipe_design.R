@@ -25,8 +25,10 @@ run_mode_reps <- function(mode) {
   switch(
     mode,
     dev  = list(n_reps = 200L, n_m3_worlds = 40L, n_check = 200L, per_batch = 25L),
+    # A fifth of prod: tight enough to read effects, minutes instead of an hour
+    test = list(n_reps = 2000L, n_m3_worlds = 100L, n_check = 1000L, per_batch = 100L),
     prod = list(n_reps = 10000L, n_m3_worlds = 200L, n_check = 2000L, per_batch = 250L),
-    stop("CO_EVO_RUN_MODE must be 'dev' or 'prod'.")
+    stop("CO_EVO_RUN_MODE must be 'dev', 'test' or 'prod'.")
   )
 }
 

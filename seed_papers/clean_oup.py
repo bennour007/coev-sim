@@ -5,9 +5,9 @@ from urllib.parse import unquote
 from lxml import html as lhtml
 
 # Paths
-html_in = Path("co-evolution of market structure and product architecture _ Industrial and Corporate Change _ Oxford Academic.html")
-html_clean = Path("cleaned.html")
-md_out = Path("paper.md")
+html_in = Path("tightening_path_dependence_tests.html")
+html_clean = Path("rev_gem_cleaned.html")
+md_out = Path("rev_gem.md")
 fig_dir = Path("figures")
 fig_dir.mkdir(exist_ok=True)
 

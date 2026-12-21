@@ -21,28 +21,30 @@ execute:
 #| label: setup
 #| include: false
 pacman::p_load(targets, tidyverse, gt, ggrepel, scales, patchwork)
-source("R/pipe_plots.R")
-source("R/paper_compare.R")
+# Reports live in subfolders: paths are taken from the project root
+STORE <- here::here(tar_config_get("store", config = here::here("_targets.yaml")))
+source(here::here("R/pipe_plots.R"))
+source(here::here("R/paper_compare.R"))
 knitr::opts_chunk$set(dev = "ragg_png", dpi = 150, fig.width = 9, fig.height = 4.2)
 
 # Every result comes from the pipeline store; nothing is simulated here
-cell_means   <- tar_read(cell_means)
-cell_diffs   <- tar_read(cell_diffs)
-contrasts    <- tar_read(contrasts)
-period_means <- tar_read(period_means)
-period_diffs <- tar_read(period_diffs)
-sens_diffs   <- tar_read(sens_diffs)
-d7_diffs     <- tar_read(d7_diffs)
-d7_period    <- tar_read(d7_period)
-coopt_share  <- tar_read(coopt_share)
-m3_summary   <- tar_read(m3_summary)
-m3_sim       <- tar_read(m3_sim)
-suites       <- bind_rows(tar_read(tar_tests), tar_read(tar_test_fast))
-audit        <- tar_read(world_audit)
-best_ever    <- tar_read(best_ever_holder)
-killed_cond  <- tar_read(killed_given_exits)
-scorecard    <- tar_read(scorecard)
-survivors    <- tar_read(survivors)
+cell_means   <- tar_read(cell_means, store = STORE)
+cell_diffs   <- tar_read(cell_diffs, store = STORE)
+contrasts    <- tar_read(contrasts, store = STORE)
+period_means <- tar_read(period_means, store = STORE)
+period_diffs <- tar_read(period_diffs, store = STORE)
+sens_diffs   <- tar_read(sens_diffs, store = STORE)
+d7_diffs     <- tar_read(d7_diffs, store = STORE)
+d7_period    <- tar_read(d7_period, store = STORE)
+coopt_share  <- tar_read(coopt_share, store = STORE)
+m3_summary   <- tar_read(m3_summary, store = STORE)
+m3_sim       <- tar_read(m3_sim, store = STORE)
+suites       <- bind_rows(tar_read(tar_tests, store = STORE), tar_read(tar_test_fast, store = STORE))
+audit        <- tar_read(world_audit, store = STORE)
+best_ever    <- tar_read(best_ever_holder, store = STORE)
+killed_cond  <- tar_read(killed_given_exits, store = STORE)
+scorecard    <- tar_read(scorecard, store = STORE)
+survivors    <- tar_read(survivors, store = STORE)
 
 n_worlds <- max(cell_means$n)
 n_m3     <- n_distinct(m3_sim$world_seed)
@@ -182,7 +184,7 @@ This section puts each published figure (Frenken and Romagnoli 2026, Figures 3 t
 ## Experiment 1: constant demand
 
 ::: {layout-ncol="2"}
-![Published, Figure 3](seed_papers/figures/m_dtag047f3.jpeg)
+![Published, Figure 3](../seed_papers/figures/m_dtag047f3.jpeg)
 
 ```{r}
 #| label: paper-3
@@ -196,7 +198,7 @@ paper_figure(period_means, "3")
 Surviving firms and modularity: `r hits("3")` published points matched.
 
 ::: {layout-ncol="2"}
-![Published, Figure 4](seed_papers/figures/m_dtag047f4.jpeg)
+![Published, Figure 4](../seed_papers/figures/m_dtag047f4.jpeg)
 
 ```{r}
 #| label: paper-4
@@ -210,7 +212,7 @@ paper_figure(period_means, "4")
 Resources and components: `r hits("4")` published points matched.
 
 ::: {layout-ncol="2"}
-![Published, Figure 5](seed_papers/figures/m_dtag047f5.jpeg)
+![Published, Figure 5](../seed_papers/figures/m_dtag047f5.jpeg)
 
 ```{r}
 #| label: paper-5
@@ -226,7 +228,7 @@ Search attempts and the pleiotropy of new components: `r hits("5")` published po
 ## Experiment 2: shifting demand with entry
 
 ::: {layout-ncol="2"}
-![Published, Figure 6](seed_papers/figures/m_dtag047f6.jpeg)
+![Published, Figure 6](../seed_papers/figures/m_dtag047f6.jpeg)
 
 ```{r}
 #| label: paper-6
@@ -240,7 +242,7 @@ paper_figure(period_means, "6")
 Surviving firms and the leader's share: `r hits("6")` published points matched.
 
 ::: {layout-ncol="2"}
-![Published, Figure 7](seed_papers/figures/m_dtag047f7.jpeg)
+![Published, Figure 7](../seed_papers/figures/m_dtag047f7.jpeg)
 
 ```{r}
 #| label: paper-7
@@ -304,7 +306,7 @@ plot_measure_readings(period_means)
 ```{r}
 #| label: baseline-shares
 #| include: false
-s0_single <- tar_read(exp_world) |>
+s0_single <- tar_read(exp_world, store = STORE) |>
   filter(variant == "000") |>
   summarise(share = mean(n_firms_T == 1), wide = mean(final_active_gap > 0.1), .by = scenario)
 ```
@@ -411,7 +413,7 @@ plot_dose(dose_s1, dose_keep)
 #| label: fig-debt-path
 #| fig-height: 3.4
 #| fig-cap: "One firm under search debt (cell 010, demand 0.5). Open points: resources after the period's sales; filled points: after search. Each drop below zero is one try on credit."
-debt_path <- tar_read(debt_path)
+debt_path <- tar_read(debt_path, store = STORE)
 plot_debt_example(debt_path)
 ```
 

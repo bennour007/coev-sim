@@ -8,16 +8,22 @@
 # run_world() in R/core_engine.R stays the locked reference. tests/test_fast.R
 # checks that run_world_fast() returns an identical() object on the same seed.
 # The final observer tables and the M-3 statistics reuse the locked R functions.
+# Two options, off by default: `exit_pool = TRUE` returns the per-period pool
+# of firms that could have exited (random-exit benchmark), and
+# `config$m3_freeze_init_1bit = TRUE` gives the M-3 frozen start of run_world().
 # ==============================================================================
 
 #' Compile the engine (if needed) and return the path of the shared library
 #'
 #' The file name carries a hash of the source and the R version, so an outdated
-#' library is never loaded.
+#' library is never loaded. `out_dir` is relative to the project root unless
+#' it is an absolute path.
 build_fast_engine <- function(src = "src/coev_engine.cpp", out_dir = "_cpp_build") {
   key <- substr(unname(tools::md5sum(src)), 1L, 12L)
   tag <- sprintf("coev_engine_%s_R%s", key, getRversion())
-  lib <- file.path(normalizePath(".", winslash = "/"), out_dir, paste0(tag, .Platform$dynlib.ext))
+  absolute <- grepl("^(/|~|[A-Za-z]:[/\\\\])", out_dir)
+  base <- if (absolute) path.expand(out_dir) else file.path(normalizePath(".", winslash = "/"), out_dir)
+  lib  <- file.path(base, paste0(tag, .Platform$dynlib.ext))
   if (file.exists(lib)) {
     return(lib)
   }
@@ -73,18 +79,24 @@ fast_engine_symbol <- function(lib = build_fast_engine()) {
 #' switches are read from `config` (`delta`, `debt_limit`, `extra$fixed_p_c`).
 #' @param record If TRUE, return `list(run, debt_tracker, accuracy)`, where
 #'   `accuracy` is the share of purchases that were the noiseless best product.
+#' @param exit_pool If TRUE, the result gains attribute "exit_pool" (data
+#'   frame: t, n_eligible, n_eligible_superior). The run itself is unchanged.
 run_world_fast <- function(world_seed, config = make_sim_config(), replay_seed = NULL,
-                           record = FALSE, symbol = fast_engine_symbol()) {
+                           record = FALSE, exit_pool = FALSE, symbol = fast_engine_symbol()) {
   if (!inherits(config, "co_evo_config")) {
     stop("`config` must be created via `make_sim_config()`.")
   }
-  if (isTRUE(config$m3_freeze_init_1bit)) {
-    stop("The C++ engine does not support `m3_freeze_init_1bit`; use run_world().")
-  }
   rng   <- create_rng_streams(world_seed = world_seed, replay_seed = replay_seed)
   p_fix <- s3_fixed_p_c(config)
-  args  <- c(unclass(config), list(fixed_p_c = if (is.null(p_fix)) NA_real_ else p_fix))
+  args  <- c(unclass(config), list(fixed_p_c = if (is.null(p_fix)) NA_real_ else p_fix,
+                                   exit_pool = isTRUE(exit_pool)))
   raw   <- .Call(symbol, args, rng$streams)
+  pool  <- NULL
+  if (isTRUE(exit_pool)) {
+    pool <- data.frame(t = seq_along(raw$exit_pool$n_eligible),
+                       n_eligible = raw$exit_pool$n_eligible,
+                       n_eligible_superior = raw$exit_pool$n_eligible_superior)
+  }
 
   obs_out <- NULL
   if (config$observer) {
@@ -119,6 +131,7 @@ run_world_fast <- function(world_seed, config = make_sim_config(), replay_seed =
   )
   class(run) <- c("co_evo_run", "list")
   if (!record) {
+    attr(run, "exit_pool") <- pool
     return(run)
   }
 
@@ -126,10 +139,15 @@ run_world_fast <- function(world_seed, config = make_sim_config(), replay_seed =
   if (length(raw$debt_log) > 0L) {
     tracker$rows <- list(matrix(raw$debt_log, ncol = 7L, byrow = TRUE))
   }
-  list(run = run, debt_tracker = tracker, accuracy = raw$accuracy[1L] / raw$accuracy[2L])
+  out <- list(run = run, debt_tracker = tracker, accuracy = raw$accuracy[1L] / raw$accuracy[2L])
+  attr(out, "exit_pool") <- pool
+  out
 }
 
 #' The locked run_m3_replays(), with its worlds simulated by the C++ engine
+#'
+#' Supports `freeze_init_1bit = TRUE`: run_m3_replays() passes it to the worlds
+#' through `config$m3_freeze_init_1bit`.
 run_m3_replays_fast <- function(..., symbol = fast_engine_symbol()) {
   fn  <- run_m3_replays
   env <- new.env(parent = environment(run_m3_replays))
